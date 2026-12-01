@@ -95,6 +95,7 @@ def _normalize_patent_history_item(raw: dict) -> dict | None:
         "patent_type": str(raw.get("patent_type") or "invention"),
         "stage": str(raw.get("stage") or "drafting"),
         "pinned": bool(raw.get("pinned", False)),
+        "reminder_enabled": bool(raw.get("reminder_enabled", True)),
         "updated_at": str(raw.get("updated_at") or _utc_now_iso()),
     }
 
@@ -417,6 +418,7 @@ class AppConfig:
             "patent_type": patent_type or (existing["patent_type"] if existing else "invention"),
             "stage": stage or (existing["stage"] if existing else "drafting"),
             "pinned": bool(existing["pinned"]) if existing else False,
+            "reminder_enabled": bool(existing.get("reminder_enabled", True)) if existing else True,
             "updated_at": _utc_now_iso(),
         }
         self.data["last_patent"] = normalized
@@ -444,6 +446,22 @@ class AppConfig:
                 item["pinned"] = bool(pinned)
                 break
         self.data["patent_history"] = _sort_history(self.data["patent_history"])
+        self.save()
+        return self.patent_history
+
+    def set_patent_reminder_enabled(self, patent_path: str, enabled: bool) -> list[dict]:
+        normalized = str(Path(patent_path).resolve()).lower()
+        for item in self.data["patent_history"]:
+            if item["path"].lower() == normalized:
+                item["reminder_enabled"] = bool(enabled)
+                break
+        self.save()
+        return self.patent_history
+
+    def set_all_patent_reminders(self, enabled: bool) -> list[dict]:
+        flag = bool(enabled)
+        for item in self.data["patent_history"]:
+            item["reminder_enabled"] = flag
         self.save()
         return self.patent_history
 

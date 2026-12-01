@@ -145,3 +145,101 @@ def test_custom_save_as_exports_and_dialog_cancellation(tmp_path: Path, monkeypa
         assert res_letter["cancelled"] is False and "Fix typo" in picked_letter.read_text(encoding="utf-8")
     finally:
         app.stop()
+
+
+def test_patent_tables_snippet_insertion_figure_delete_and_multi_reminders(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    cfg = AppConfig(tmp_path / "cfg_v2.json")
+    app = SidecarApp(config=cfg)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method: str, path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+        return json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8"))
+
+    try:
+        # 1. Initialize demo patent + a second patent project with an upcoming deadline
+        demo_state = _req("POST", "/api/patents/demo", {})
+        demo_dir = demo_state["patent_dir"]
+        assert len(demo_state["headings"]) >= 2
+
+        second_dir = tmp_path / "PatentB"
+        _req(
+            "POST",
+            "/api/patents/open",
+            {"path": str(second_dir), "create_if_missing": True, "title": "Second Patent Project"},
+        )
+        _req(
+            "PUT",
+            "/api/patents/meta",
+            {
+                "stage": "filing",
+                "custom_deadlines": [{"id": "d1", "label": "OA期限", "date": "2026-12-05", "done": False}],
+            },
+        )
+
+        # 2. Switch back to demo patent and persist structured tables in meta
+        _req("POST", "/api/patents/open", {"path": demo_dir, "create_if_missing": False})
+        demo_tables = [
+            {
+                "id": "tbl_1",
+                "title": "参数对比表",
+                "headers": ["模块", "标号", "说明"],
+                "rows": [["实体链接模块", "101", "识别候选实体"], ["子图裁剪模块", "102", "动态裁剪子图"]],
+            }
+        ]
+        meta_res = _req("PUT", "/api/patents/meta", {"tables": demo_tables})
+        assert len(meta_res["meta"]["tables"]) == 1
+        assert meta_res["meta"]["tables"][0]["title"] == "参数对比表"
+
+        # 3. Insert figure snippet + Markdown table into a targeted disclosure heading
+        target_heading = demo_state["headings"][0]
+        ins_fig = _req(
+            "POST",
+            "/api/patents/insert-snippet",
+            {"section_heading": target_heading, "snippet": "![图1 架构图](figures/fig1_architecture.png)"},
+        )
+        assert "figures/fig1_architecture.png" in ins_fig["document"]["raw_markdown"]
+        assert any(f["filename"] == "fig1_architecture.png" and f["referenced"] is True for f in ins_fig["figures"])
+
+        ins_tbl = _req(
+            "POST",
+            "/api/patents/insert-snippet",
+            {
+                "section_heading": target_heading,
+                "snippet": "### 表1 参数对比表\n\n| 模块 | 标号 | 说明 |\n| --- | --- | --- |\n| 实体链接模块 | 101 | 识别候选实体 |",
+            },
+        )
+        assert "| 实体链接模块 | 101 | 识别候选实体 |" in ins_tbl["document"]["raw_markdown"]
+
+        # 4. Delete a figure file via DELETE /api/patents/figures/<filename>
+        del_res = _req("DELETE", "/api/patents/figures/fig1_architecture.png")
+        assert del_res["state"]["figures"] == []
+
+        # 5. Global multi-patent reminder management: inspect, mute one, mute all, restore all
+        proj_res = _req("GET", "/api/patents/reminders/projects")
+        assert len(proj_res["projects"]) == 2
+        alerts_before = _req("GET", "/api/patents/alerts")["alerts"]
+        assert len(alerts_before) >= 1
+
+        mute_one = _req(
+            "PUT",
+            "/api/patents/reminders/projects",
+            {"path": demo_dir, "reminder_enabled": False},
+        )
+        assert any(p["path"] == demo_dir and p["reminder_enabled"] is False for p in mute_one["projects"])
+        assert all(a.get("patent_dir") != demo_dir for a in mute_one["alerts"])
+
+        mute_all = _req("PUT", "/api/patents/reminders/projects", {"all_enabled": False})
+        assert mute_all["alerts"] == []
+        assert all(p["reminder_enabled"] is False for p in mute_all["projects"])
+
+        restore_all = _req("PUT", "/api/patents/reminders/projects", {"all_enabled": True})
+        assert len(restore_all["alerts"]) >= 1
+        assert all(p["reminder_enabled"] is True for p in restore_all["projects"])
+    finally:
+        app.stop()
+

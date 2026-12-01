@@ -196,12 +196,14 @@ def compute_patent_schedule(meta: dict, today: date | None = None, advance_days:
 
 
 def collect_all_patent_alerts(config: AppConfig, today: date | None = None) -> list[dict]:
-    """Aggregate due/overdue annual fees and custom deadlines across all registered patents."""
+    """Aggregate due/overdue annual fees and custom deadlines across reminder-enabled patents."""
     import json
 
     advance = int(config.reminders.get("advance_days", 30))
     all_alerts: list[dict] = []
     for entry in config.patent_history:
+        if not entry.get("reminder_enabled", True):
+            continue
         pdir = Path(entry["path"])
         meta_path = pdir / ".patent_meta.json"
         if not meta_path.is_file():
@@ -222,6 +224,47 @@ def collect_all_patent_alerts(config: AppConfig, today: date | None = None) -> l
             )
     all_alerts.sort(key=lambda a: a["days_left"])
     return all_alerts
+
+
+def list_patent_reminder_overview(config: AppConfig, today: date | None = None) -> list[dict]:
+    """Return all registered patents with reminder switch state, next due fee, and alert count."""
+    import json
+
+    advance = int(config.reminders.get("advance_days", 30))
+    rows: list[dict] = []
+    for entry in config.patent_history:
+        pdir = Path(entry["path"])
+        meta_path = pdir / ".patent_meta.json"
+        meta: dict = {}
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                meta = {}
+        sched = compute_patent_schedule(meta, today=today, advance_days=advance) if meta else {
+            "next_due_date": "",
+            "next_days_left": None,
+            "active_alerts": [],
+        }
+        custom_pending = sum(
+            1
+            for dl in (meta.get("custom_deadlines") or [])
+            if isinstance(dl, dict) and not dl.get("done")
+        )
+        rows.append(
+            {
+                "path": str(pdir),
+                "name": meta.get("title") or entry.get("name") or pdir.name,
+                "patent_type": meta.get("patent_type") or entry.get("patent_type") or "invention",
+                "stage": meta.get("stage") or entry.get("stage") or "drafting",
+                "reminder_enabled": bool(entry.get("reminder_enabled", True)),
+                "next_due_date": sched.get("next_due_date") or "",
+                "next_days_left": sched.get("next_days_left"),
+                "active_alert_count": len(sched.get("active_alerts") or []),
+                "custom_deadline_count": custom_pending,
+            }
+        )
+    return rows
 
 
 def _reminder_command_line() -> str:

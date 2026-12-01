@@ -33,6 +33,7 @@ from patent_manager import IMAGE_SUFFIXES, PatentManager, ensure_demo_patent
 from patent_timeline import (
     collect_all_patent_alerts,
     get_windows_reminder_task_status,
+    list_patent_reminder_overview,
     run_reminder_check,
     send_smtp_reminder,
     set_windows_reminder_task,
@@ -258,6 +259,7 @@ class SidecarApp:
                 "feedback": {"patent": "", "raw_batches": [], "items": []},
                 "documents": [],
                 "figures": [],
+                "headings": [],
                 "schedule": {"active_alerts": [], "fee_schedule": []},
                 "snapshots": [],
                 "numeral_check": {"items": [], "undeclared": [], "missing_count": 0},
@@ -1041,6 +1043,31 @@ class SidecarApp:
             except ValueError as exc:
                 return _json_response({"error": str(exc)}, status=400)
 
+        @app.delete("/api/patents/figures/<filename>")
+        def delete_patent_figure(filename: str):
+            try:
+                pdir = self._active_patent_path()
+                self.patent_mgr.delete_figure(pdir, _utf8_route_param(filename))
+                state = self.get_patent_state_payload()
+                self.broker.publish("PATENT_UPDATED", state)
+                return _json_response({"state": state})
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.post("/api/patents/insert-snippet")
+        def post_patent_insert_snippet():
+            body = request.json or {}
+            snippet = str(body.get("snippet", ""))
+            section_heading = str(body.get("section_heading", ""))
+            try:
+                pdir = self._active_patent_path()
+                res = self.patent_mgr.insert_snippet_into_disclosure(pdir, snippet, section_heading)
+                state = self.get_patent_state_payload()
+                self.broker.publish("PATENT_UPDATED", state)
+                return _json_response({**res, "state": state})
+            except (ValueError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
         @app.post("/api/patents/feedback/raw")
         def post_patent_feedback_raw():
             body = request.json or {}
@@ -1185,6 +1212,30 @@ class SidecarApp:
                 {
                     "alerts": collect_all_patent_alerts(self.config),
                     "reminders": self._reminders_view(),
+                }
+            )
+
+        @app.get("/api/patents/reminders/projects")
+        def get_patent_reminder_projects():
+            return _json_response({"projects": list_patent_reminder_overview(self.config)})
+
+        @app.put("/api/patents/reminders/projects")
+        def put_patent_reminder_projects():
+            body = request.json or {}
+            if "all_enabled" in body:
+                self.config.set_all_patent_reminders(bool(body["all_enabled"]))
+            else:
+                path_str = str(body.get("path", "")).strip()
+                if not path_str:
+                    return _json_response({"error": "Missing patent path"}, status=400)
+                self.config.set_patent_reminder_enabled(path_str, bool(body.get("reminder_enabled", True)))
+            state = self.get_patent_state_payload()
+            self.broker.publish("PATENT_UPDATED", state)
+            return _json_response(
+                {
+                    "projects": list_patent_reminder_overview(self.config),
+                    "alerts": state["alerts"],
+                    "patent_history": state["patent_history"],
                 }
             )
 

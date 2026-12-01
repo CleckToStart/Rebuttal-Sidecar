@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -214,19 +215,23 @@ def resolve_latexdiff(compiler_settings: dict | None = None) -> str | None:
 def check_toolchain(compiler_settings: dict | None = None) -> dict:
     """Probe availability and resolved paths for TeX, Perl, and Git tools."""
     env = build_tex_env(compiler_settings)
-    tools = {}
-    for name in TOOLCHAIN_BINARIES:
+
+    def _probe_one(name: str) -> tuple[str, dict]:
         if name == "latexdiff":
             ok, resolved, note = _probe_binary("latexdiff-so", env)
             if not ok:
                 ok, resolved, note = _probe_binary("latexdiff", env)
         else:
             ok, resolved, note = _probe_binary(name, env)
-        tools[name] = {
+        return name, {
             "available": ok,
             "path": resolved,
             "note": note,
         }
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(TOOLCHAIN_BINARIES)))) as pool:
+        results = dict(pool.map(_probe_one, TOOLCHAIN_BINARIES))
+    tools = {name: results[name] for name in TOOLCHAIN_BINARIES}
     return {"tools": tools}
 
 

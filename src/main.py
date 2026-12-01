@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import os
 import sys
+import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -162,6 +163,8 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
             return
 
         def _apply() -> None:
+            import System.Windows.Forms as WinForms
+
             hwnd = form.Handle.ToInt32()
             # DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2) on Win11
             try:
@@ -173,6 +176,39 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
                     form.Icon = Icon(str(icon_path))
                 except Exception:
                     pass
+
+            try:
+                form.MaximizedBounds = WinForms.Screen.FromControl(form).WorkingArea
+            except Exception:
+                pass
+
+            last_max = [form.WindowState == WinForms.FormWindowState.Maximized]
+
+            def _sync_bounds(_sender, _args) -> None:
+                try:
+                    if form.WindowState != WinForms.FormWindowState.Maximized:
+                        form.MaximizedBounds = WinForms.Screen.FromControl(form).WorkingArea
+                except Exception:
+                    pass
+
+            def _on_size_changed(_sender, _args) -> None:
+                try:
+                    is_max = form.WindowState == WinForms.FormWindowState.Maximized
+                    if is_max != last_max[0]:
+                        last_max[0] = is_max
+                        js = (
+                            "window.dispatchEvent(new CustomEvent('rs-win-state',"
+                            f"{{detail:{{maximized:{'true' if is_max else 'false'}}}}}))"
+                        )
+                        threading.Thread(
+                            target=lambda: win.evaluate_js(js),
+                            daemon=True,
+                        ).start()
+                except Exception:
+                    pass
+
+            form.LocationChanged += _sync_bounds
+            form.SizeChanged += _on_size_changed
 
             wv = getattr(form, "webview", None)
             if wv is None:

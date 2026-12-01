@@ -89,6 +89,7 @@ def _default_meta(title: str = "", patent_type: str = "invention") -> dict:
         "fee_reduction": 0,
         "figures": [],
         "reference_numerals": [],
+        "tables": [],
         "fee_payments": [],
         "custom_deadlines": [],
     }
@@ -207,10 +208,13 @@ class PatentManager:
         return docs
 
     def scan_figures(self, patent_dir: Path, meta: dict) -> list[dict]:
-        """Scan figures/ directory and merge user-defined ordering and captions."""
+        """Scan figures/ directory and merge user-defined ordering, captions, and disclosure usage."""
         figs_dir = patent_dir / "figures"
         if not figs_dir.is_dir():
             return []
+
+        disc_path = patent_dir / "disclosure.md"
+        disc_text = disc_path.read_text(encoding="utf-8", errors="replace") if disc_path.is_file() else ""
 
         meta_map: dict[str, dict] = {}
         for idx, entry in enumerate(meta.get("figures", []) or []):
@@ -229,12 +233,90 @@ class PatentManager:
                     "caption": str(saved.get("caption") or item.stem),
                     "order": saved.get("order", 9999),
                     "size": item.stat().st_size,
+                    "referenced": item.name in disc_text,
                 }
             )
         discovered.sort(key=lambda x: (x["order"], x["filename"].lower()))
         for idx, item in enumerate(discovered, start=1):
             item["fig_no"] = idx
         return discovered
+
+    def list_disclosure_headings(self, patent_dir: Path) -> list[str]:
+        """Return level 1-3 Markdown section headings from disclosure.md."""
+        disc_path = patent_dir / "disclosure.md"
+        if not disc_path.is_file():
+            return []
+        headings: list[str] = []
+        for line in disc_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"^(#{1,3})\s+(.+)$", line.strip())
+            if m:
+                headings.append(m.group(2).strip())
+        return headings
+
+    def insert_snippet_into_disclosure(
+        self,
+        patent_dir: Path,
+        snippet: str,
+        section_heading: str = "",
+    ) -> dict:
+        """Insert Markdown snippet under a chosen heading (or at end) in disclosure.md."""
+        clean_snip = snippet.strip()
+        if not clean_snip:
+            raise ValueError("待插入内容不能为空")
+        disc_path = (patent_dir / "disclosure.md").resolve()
+        existing = disc_path.read_text(encoding="utf-8", errors="replace") if disc_path.is_file() else ""
+        lines = existing.splitlines()
+        target_head = section_heading.strip()
+
+        insert_idx: int | None = None
+        if target_head:
+            target_level = 0
+            for idx, line in enumerate(lines):
+                m = re.match(r"^(#{1,6})\s+(.+)$", line.strip())
+                if not m:
+                    continue
+                lvl = len(m.group(1))
+                text = m.group(2).strip()
+                if target_level == 0:
+                    if text == target_head:
+                        target_level = lvl
+                elif lvl <= target_level:
+                    insert_idx = idx
+                    break
+            if target_level > 0 and insert_idx is None:
+                insert_idx = len(lines)
+
+        snip_lines = ["", clean_snip, ""]
+        if insert_idx is None:
+            new_text = (existing.rstrip() + "\n\n" + clean_snip + "\n") if existing.strip() else (clean_snip + "\n")
+        else:
+            while insert_idx > 0 and not lines[insert_idx - 1].strip():
+                insert_idx -= 1
+            merged_lines = [*lines[:insert_idx], *snip_lines, *lines[insert_idx:]]
+            new_text = "\n".join(merged_lines).rstrip() + "\n"
+
+        with self._lock:
+            self._self_writes[disc_path] = time.monotonic()
+        disc_path.write_text(new_text, encoding="utf-8")
+        with self._lock:
+            self._self_writes[disc_path] = time.monotonic()
+
+        return {
+            "document": self.preview_document(patent_dir, "disclosure.md"),
+            "numeral_check": self.check_reference_numerals(patent_dir),
+            "headings": self.list_disclosure_headings(patent_dir),
+            "figures": self.scan_figures(patent_dir, self.load_meta(patent_dir)),
+        }
+
+    def delete_figure(self, patent_dir: Path, filename: str) -> None:
+        figs_dir = (patent_dir / "figures").resolve()
+        target = (figs_dir / filename).resolve()
+        if figs_dir not in target.parents or not target.is_file():
+            raise FileNotFoundError(f"附图不存在: {filename}")
+        target.unlink()
+        meta = self.load_meta(patent_dir)
+        figs = [f for f in (meta.get("figures") or []) if not (isinstance(f, dict) and f.get("filename") == filename)]
+        self.save_meta(patent_dir, {"figures": figs})
 
     def init_or_scan_patent(
         self,
@@ -278,6 +360,7 @@ class PatentManager:
         schedule = compute_patent_schedule(meta, advance_days=advance_days)
         snapshots = list_snapshots(patent_dir)
         numeral_check = self.check_reference_numerals(patent_dir, meta.get("reference_numerals"))
+        headings = self.list_disclosure_headings(patent_dir)
 
         return {
             "patent_dir": str(patent_dir),
@@ -285,6 +368,7 @@ class PatentManager:
             "feedback": feedback,
             "documents": documents,
             "figures": figures,
+            "headings": headings,
             "schedule": schedule,
             "snapshots": snapshots,
             "numeral_check": numeral_check,
