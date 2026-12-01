@@ -82,6 +82,7 @@ DEFAULT_TERMINAL_SETTINGS: dict = {
 }
 
 VALID_TERMINAL_SHELLS = ("auto", "pwsh", "powershell", "cmd")
+VALID_CLOSE_ACTIONS = ("ask", "minimize", "exit")
 
 
 def _normalize_patent_history_item(raw: dict) -> dict | None:
@@ -214,6 +215,7 @@ class AppConfig:
     def _load(self) -> dict:
         default = {
             "active_workbench": "paper",
+            "close_action": "ask",
             "last_workspace": "",
             "recent_workspaces": [],
             "workspace_history": [],
@@ -256,8 +258,10 @@ class AppConfig:
         history = _sort_history(history)
         pat_history = _sort_history(pat_history)
         wb = str(raw.get("active_workbench", "paper"))
+        ca = str(raw.get("close_action", "ask")).strip().lower()
         return {
             "active_workbench": wb if wb in ("paper", "patent") else "paper",
+            "close_action": ca if ca in VALID_CLOSE_ACTIONS else "ask",
             "last_workspace": str(raw.get("last_workspace", "")),
             "recent_workspaces": [item["path"] for item in history][:10],
             "workspace_history": history,
@@ -389,6 +393,18 @@ class AppConfig:
         self.data["active_workbench"] = wb
         self.save()
         return wb
+
+    @property
+    def close_action(self) -> str:
+        val = str(self.data.get("close_action", "ask")).strip().lower()
+        return val if val in VALID_CLOSE_ACTIONS else "ask"
+
+    def set_close_action(self, action: str) -> str:
+        clean = str(action or "ask").strip().lower()
+        val = clean if clean in VALID_CLOSE_ACTIONS else "ask"
+        self.data["close_action"] = val
+        self.save()
+        return val
 
     @property
     def last_patent(self) -> str:

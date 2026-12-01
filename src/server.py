@@ -686,6 +686,7 @@ class SidecarApp:
                     "compiler": self.config.compiler,
                     "desktop_shell": bool(self.folder_dialog_fn),
                     "active_workbench": self.config.active_workbench,
+                    "close_action": self.config.close_action,
                     "patent_alerts": collect_all_patent_alerts(self.config),
                 }
             )
@@ -695,6 +696,13 @@ class SidecarApp:
             body = request.json or {}
             wb = self.config.set_active_workbench(str(body.get("workbench", "paper")).strip())
             return _json_response({"active_workbench": wb})
+
+        @app.put("/api/settings/close-action")
+        def put_close_action():
+            body = request.json or {}
+            val = self.config.set_close_action(str(body.get("close_action", "ask")).strip())
+            self.broker.publish("SETTINGS_UPDATED", {"close_action": val})
+            return _json_response({"close_action": val})
 
         @app.put("/api/settings")
         def put_settings():
@@ -706,7 +714,9 @@ class SidecarApp:
                     auto_compile=updated["auto_compile"],
                     debounce_ms=updated["debounce_ms"],
                 )
-            payload = {"compiler": updated}
+            payload: dict = {"compiler": updated}
+            if "close_action" in body:
+                payload["close_action"] = self.config.set_close_action(str(body["close_action"]).strip())
             self.broker.publish("SETTINGS_UPDATED", payload)
             return _json_response(payload)
 

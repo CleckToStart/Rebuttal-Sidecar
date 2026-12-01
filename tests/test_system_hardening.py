@@ -141,3 +141,35 @@ def test_power_aware_scheduler_utc_recalibration_and_dedup(tmp_path: Path, monke
     assert res2["notified"] == 0
     assert len(fired) == 1
     assert scheduler.next_target_utc > datetime.now(timezone.utc)
+
+
+def test_close_action_preference_persistence_and_api(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    cfg_path = tmp_path / "cfg_close.json"
+    cfg = AppConfig(cfg_path)
+    app = SidecarApp(config=cfg, enable_watchers=False)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method: str, path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+        return json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+
+    try:
+        st0 = _req("GET", "/api/settings")
+        assert st0["close_action"] == "ask"
+
+        r1 = _req("PUT", "/api/settings/close-action", {"close_action": "minimize"})
+        assert r1["close_action"] == "minimize"
+        assert AppConfig(cfg_path).close_action == "minimize"
+
+        r2 = _req("PUT", "/api/settings/close-action", {"close_action": "exit"})
+        assert r2["close_action"] == "exit"
+
+        r_bad = _req("PUT", "/api/settings/close-action", {"close_action": "invalid_val"})
+        assert r_bad["close_action"] == "ask"
+    finally:
+        app.stop()
+

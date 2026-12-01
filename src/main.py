@@ -239,8 +239,9 @@ def _resolve_resource_path(rel: str) -> Path:
 class WindowBridge:
     """JS-accessible window controls and DPI-aware frameless edge resize API."""
 
-    def __init__(self, win_getter) -> None:
+    def __init__(self, win_getter, allow_close_flag: list[bool] | None = None) -> None:
         self._get_win = win_getter
+        self._allow_close = allow_close_flag if allow_close_flag is not None else [False]
         self._resize_ctx: dict | None = None
 
     def _run_on_form(self, fn):
@@ -291,6 +292,7 @@ class WindowBridge:
         return {"maximized": bool(maximized)}
 
     def close(self) -> None:
+        self._allow_close[0] = True
         win = self._get_win()
         if win is not None:
             win.destroy()
@@ -354,8 +356,8 @@ class WindowBridge:
         self._resize_ctx = None
 
 
-def _configure_seamless_winforms(win, icon_path: Path) -> None:
-    """Enable native WebView2 drag-regions, Win11 rounded corners, and custom icon."""
+def _configure_seamless_winforms(win, icon_path: Path, allow_close_flag: list[bool] | None = None) -> None:
+    """Enable native WebView2 drag-regions, Win11 rounded corners, close prompt intercept, and custom icon."""
     try:
         from System import Action
         from System.Drawing import Icon
@@ -364,6 +366,7 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
         form = BrowserView.instances.get(win.uid)
         if form is None:
             return
+        close_flag = allow_close_flag if allow_close_flag is not None else [False]
 
         def _apply() -> None:
             import System.Windows.Forms as WinForms
@@ -414,8 +417,24 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
                 except Exception:
                     pass
 
+            def _on_form_closing(_sender, args) -> None:
+                try:
+                    if close_flag[0]:
+                        return
+                    reason = str(getattr(args, "CloseReason", ""))
+                    if reason in ("WindowsShutDown", "TaskManagerClosing", "ApplicationExitCall"):
+                        return
+                    args.Cancel = True
+                    threading.Thread(
+                        target=lambda: win.evaluate_js("window.dispatchEvent(new CustomEvent('rs-close-request'))"),
+                        daemon=True,
+                    ).start()
+                except Exception:
+                    pass
+
             form.LocationChanged += _sync_bounds
             form.SizeChanged += _on_size_changed
+            form.FormClosing += _on_form_closing
 
             wv = getattr(form, "webview", None)
             if wv is None:
@@ -620,7 +639,8 @@ def main(argv: list[str] | None = None) -> int:
     app.file_dialog_fn = choose_image_file
     app.save_dialog_fn = choose_save_file
     app.focus_window_fn = _focus_desktop_window
-    bridge = WindowBridge(lambda: window_holder[0] if window_holder else None)
+    allow_close_flag = [False]
+    bridge = WindowBridge(lambda: window_holder[0] if window_holder else None, allow_close_flag)
     window = webview.create_window(
         "Rebuttal Sidecar",
         url,
@@ -635,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         js_api=bridge,
     )
     window_holder.append(window)
-    window.events.shown += lambda: _configure_seamless_winforms(window, icon_path)
+    window.events.shown += lambda: _configure_seamless_winforms(window, icon_path, allow_close_flag)
     window.events.closed += _shutdown_services
     start_kwargs: dict = {}
     if icon_path.is_file():
