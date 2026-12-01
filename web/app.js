@@ -181,6 +181,10 @@ function sidecarApp() {
     showCompanionModal: false,
     companionForm: { template: "title_page", filename: "title_page.tex" },
     confirmModal: { open: false, title: "", message: "", confirmText: "确认", onConfirm: null },
+    inlineConfirm: { open: false, x: 0, y: 0, onConfirm: null },
+    closeAction: "ask",
+    showCloseConfirmModal: false,
+    closeRememberChoice: false,
 
     showTodoModal: false,
     showAdvancedTodoFields: false,
@@ -330,6 +334,9 @@ function sidecarApp() {
           this._handlePageVisibilityOrMinimize(Boolean(e.detail.minimized));
         }
       });
+      window.addEventListener("rs-close-request", () => {
+        this.closeWindow();
+      });
       document.addEventListener("visibilitychange", () => {
         this._handlePageVisibilityOrMinimize(document.hidden);
       });
@@ -361,8 +368,20 @@ function sidecarApp() {
         if (e.ctrlKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
           e.preventDefault();
           this.toggleTerminal();
+        } else if (e.key === "Escape") {
+          if (this.inlineConfirm.open) this.closeInlineConfirm();
+          else if (this.showCloseConfirmModal) this.showCloseConfirmModal = false;
+          else if (this.confirmModal.open) this.confirmModal.open = false;
         }
       });
+      window.addEventListener("pointerdown", (e) => {
+        if (this.inlineConfirm.open && !e.target?.closest?.(".inline-confirm-box")) {
+          this.closeInlineConfirm();
+        }
+      });
+      window.addEventListener("scroll", () => {
+        if (this.inlineConfirm.open) this.closeInlineConfirm();
+      }, true);
       window.addEventListener("resize", () => {
         this.fitActiveTerminal();
         this.updateToolbarScrollState();
@@ -439,7 +458,45 @@ function sidecarApp() {
     },
 
     async closeWindow() {
-      await window.pywebview?.api?.close?.();
+      if (!this.isDesktopShell) return;
+      if (this.closeAction === "minimize") {
+        await this.minimizeWindow();
+        return;
+      }
+      if (this.closeAction === "exit") {
+        await window.pywebview?.api?.close?.();
+        return;
+      }
+      this.closeRememberChoice = false;
+      this.showCloseConfirmModal = true;
+    },
+
+    async confirmCloseAction(action) {
+      this.showCloseConfirmModal = false;
+      if (this.closeRememberChoice) {
+        await this.updateCloseAction(action, false);
+      }
+      if (action === "minimize") {
+        await this.minimizeWindow();
+      } else {
+        await window.pywebview?.api?.close?.();
+      }
+    },
+
+    async updateCloseAction(action, notify = true) {
+      try {
+        const res = await apiJson("/api/settings/close-action", {
+          method: "PUT",
+          body: JSON.stringify({ close_action: action }),
+        });
+        this.closeAction = res.close_action || "ask";
+        if (notify) {
+          const labels = { ask: "每次询问", minimize: "最小化窗口", exit: "直接退出软件" };
+          this.showToast(`关闭按钮行为已设为：${labels[this.closeAction] || this.closeAction}`);
+        }
+      } catch (err) {
+        this.showToast(err.message);
+      }
     },
 
     async startWindowResize(edge) {
@@ -537,9 +594,14 @@ function sidecarApp() {
       });
       es.addEventListener("SETTINGS_UPDATED", (e) => {
         const data = JSON.parse(e.data);
-        this.settings = data.compiler;
-        if (this.showCompilerModal && data.compiler?.tex_bin_dir && !this.compilerForm.tex_bin_dir) {
-          this.compilerForm.tex_bin_dir = data.compiler.tex_bin_dir;
+        if (data.compiler) {
+          this.settings = data.compiler;
+          if (this.showCompilerModal && data.compiler.tex_bin_dir && !this.compilerForm.tex_bin_dir) {
+            this.compilerForm.tex_bin_dir = data.compiler.tex_bin_dir;
+          }
+        }
+        if (data.close_action) {
+          this.closeAction = data.close_action;
         }
       });
       es.addEventListener("TEX_INSTALL_STATUS", (e) => {
@@ -660,12 +722,42 @@ function sidecarApp() {
     },
 
     askConfirm({ title, message, confirmText = "确认", onConfirm }) {
+      this.closeInlineConfirm();
       this.confirmModal = { open: true, title, message, confirmText, onConfirm };
     },
 
     async runConfirmAction() {
       const fn = this.confirmModal.onConfirm;
       this.confirmModal.open = false;
+      if (fn) await fn();
+    },
+
+    askInlineConfirm(ev, onConfirm) {
+      const boxW = 70;
+      const boxH = 38;
+      let cx = Math.floor(window.innerWidth / 2);
+      let cy = Math.floor(window.innerHeight / 2);
+      const rect = ev?.currentTarget?.getBoundingClientRect?.();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        cx = rect.left + rect.width / 2;
+        cy = rect.top - boxH - 6;
+        if (cy < 8) cy = rect.bottom + 6;
+      } else if (typeof ev?.clientX === "number" && typeof ev?.clientY === "number") {
+        cx = ev.clientX;
+        cy = ev.clientY - boxH - 8;
+      }
+      const x = Math.max(8, Math.min(window.innerWidth - boxW - 8, Math.round(cx - boxW / 2)));
+      const y = Math.max(8, Math.min(window.innerHeight - boxH - 8, Math.round(cy)));
+      this.inlineConfirm = { open: true, x, y, onConfirm };
+    },
+
+    closeInlineConfirm() {
+      this.inlineConfirm = { open: false, x: 0, y: 0, onConfirm: null };
+    },
+
+    async runInlineConfirmAction() {
+      const fn = this.inlineConfirm.onConfirm;
+      this.closeInlineConfirm();
       if (fn) await fn();
     },
 
@@ -993,6 +1085,7 @@ function sidecarApp() {
       const data = await apiJson("/api/settings");
       this.settings = data.compiler;
       this.isDesktopShell = Boolean(data.desktop_shell);
+      this.closeAction = data.close_action || "ask";
       if (data.active_workbench) this.activeWorkbench = data.active_workbench;
       if (Array.isArray(data.patent_alerts)) this.patentAlerts = data.patent_alerts;
     },
@@ -1213,19 +1306,14 @@ function sidecarApp() {
       }
     },
 
-    requestDeleteTodo(item) {
-      this.askConfirm({
-        title: "删除审稿意见",
-        message: `确认删除审稿意见「${item.id} (${item.reviewer})」？此操作会将其从 .rebuttal_todo.json 中移除。`,
-        confirmText: "确认删除",
-        onConfirm: async () => {
-          const doc = await apiJson(
-            `/api/todos/${encodeURIComponent(item.id)}?manuscript=${encodeURIComponent(this.activeManuscript)}`,
-            { method: "DELETE" },
-          );
-          this.applyTodoDoc(doc);
-          this.showToast(`已删除 ${item.id}`);
-        },
+    requestDeleteTodo(item, ev) {
+      this.askInlineConfirm(ev, async () => {
+        const doc = await apiJson(
+          `/api/todos/${encodeURIComponent(item.id)}?manuscript=${encodeURIComponent(this.activeManuscript)}`,
+          { method: "DELETE" },
+        );
+        this.applyTodoDoc(doc);
+        this.showToast(`已删除 ${item.id}`);
       });
     },
 
@@ -2049,17 +2137,12 @@ function sidecarApp() {
       await this.savePatentMeta();
     },
 
-    deletePatentFigure(fig) {
-      this.askConfirm({
-        title: "删除说明书附图",
-        message: `确认从磁盘永久删除附图「${fig.filename}」？`,
-        confirmText: "确认删除",
-        onConfirm: async () => {
-          const res = await apiJson(`/api/patents/figures/${encodeURIComponent(fig.filename)}`, { method: "DELETE" });
-          if (res.state) this.applyPatentState(res.state);
-          this.figureCacheBust += 1;
-          this.showToast(`已删除附图 ${fig.filename}`);
-        },
+    deletePatentFigure(fig, ev) {
+      this.askInlineConfirm(ev, async () => {
+        const res = await apiJson(`/api/patents/figures/${encodeURIComponent(fig.filename)}`, { method: "DELETE" });
+        if (res.state) this.applyPatentState(res.state);
+        this.figureCacheBust += 1;
+        this.showToast(`已删除附图 ${fig.filename}`);
       });
     },
 
@@ -2121,16 +2204,21 @@ function sidecarApp() {
       });
     },
 
-    removePatentTable(idx) {
-      this.patentMetaForm.tables.splice(idx, 1);
+    removePatentTable(idx, ev) {
+      this.askInlineConfirm(ev, () => {
+        this.patentMetaForm.tables.splice(idx, 1);
+      });
     },
 
     addTableRow(tbl) {
       tbl.rows.push(Array(tbl.headers.length).fill(""));
     },
 
-    removeTableRow(tbl, ridx) {
-      if (tbl.rows.length > 1) tbl.rows.splice(ridx, 1);
+    removeTableRow(tbl, ridx, ev) {
+      if (tbl.rows.length <= 1) return;
+      this.askInlineConfirm(ev, () => {
+        if (tbl.rows.length > 1) tbl.rows.splice(ridx, 1);
+      });
     },
 
     addTableCol(tbl) {
@@ -2138,10 +2226,13 @@ function sidecarApp() {
       tbl.rows.forEach((r) => r.push(""));
     },
 
-    removeTableCol(tbl, cidx) {
+    removeTableCol(tbl, cidx, ev) {
       if (tbl.headers.length <= 1) return;
-      tbl.headers.splice(cidx, 1);
-      tbl.rows.forEach((r) => r.splice(cidx, 1));
+      this.askInlineConfirm(ev, () => {
+        if (tbl.headers.length <= 1) return;
+        tbl.headers.splice(cidx, 1);
+        tbl.rows.forEach((r) => r.splice(cidx, 1));
+      });
     },
 
     tableToMarkdown(tbl) {
@@ -2215,8 +2306,10 @@ function sidecarApp() {
       this.patentMetaForm.reference_numerals.push({ code: "", name: "" });
     },
 
-    removeReferenceNumeral(idx) {
-      this.patentMetaForm.reference_numerals.splice(idx, 1);
+    removeReferenceNumeral(idx, ev) {
+      this.askInlineConfirm(ev, () => {
+        this.patentMetaForm.reference_numerals.splice(idx, 1);
+      });
     },
 
     async refreshNumeralCheck() {
@@ -2248,8 +2341,10 @@ function sidecarApp() {
       });
     },
 
-    removeCustomDeadline(idx) {
-      this.patentMetaForm.custom_deadlines.splice(idx, 1);
+    removeCustomDeadline(idx, ev) {
+      this.askInlineConfirm(ev, () => {
+        this.patentMetaForm.custom_deadlines.splice(idx, 1);
+      });
     },
 
     async markPatentFeePaid(row) {
@@ -2416,18 +2511,13 @@ function sidecarApp() {
       }
     },
 
-    requestDeleteFeedbackItem(item) {
-      this.askConfirm({
-        title: "删除专利意见卡",
-        message: `确认删除意见卡「${item.id}」？`,
-        confirmText: "确认删除",
-        onConfirm: async () => {
-          const res = await apiJson(`/api/patents/feedback/items/${encodeURIComponent(item.id)}`, {
-            method: "DELETE",
-          });
-          this.patent.feedback = res.feedback;
-          this.showToast(`已删除 ${item.id}`);
-        },
+    requestDeleteFeedbackItem(item, ev) {
+      this.askInlineConfirm(ev, async () => {
+        const res = await apiJson(`/api/patents/feedback/items/${encodeURIComponent(item.id)}`, {
+          method: "DELETE",
+        });
+        this.patent.feedback = res.feedback;
+        this.showToast(`已删除 ${item.id}`);
       });
     },
 
@@ -2931,6 +3021,10 @@ function sidecarApp() {
       this.fitActiveTerminal(true);
     },
 
+    requestCloseTerminalSession(sid, ev) {
+      this.askInlineConfirm(ev, () => this.closeTerminalSession(sid));
+    },
+
     async closeTerminalSession(sid) {
       const inst = _termInstances.get(sid);
       if (inst) {
@@ -2967,8 +3061,10 @@ function sidecarApp() {
       });
     },
 
-    removeTerminalPresetRow(idx) {
-      this.terminalPresetForm.presets.splice(idx, 1);
+    removeTerminalPresetRow(idx, ev) {
+      this.askInlineConfirm(ev, () => {
+        this.terminalPresetForm.presets.splice(idx, 1);
+      });
     },
 
     async saveTerminalSettings() {
