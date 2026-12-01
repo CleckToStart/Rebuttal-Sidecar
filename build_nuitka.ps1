@@ -1,4 +1,5 @@
 ﻿param(
+    [switch]$OneFile,
     [switch]$RegisterContextMenu,
     [switch]$UnregisterContextMenu
 )
@@ -6,19 +7,23 @@
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-$ExePath = Join-Path $RepoRoot "dist\RebuttalSidecar.exe"
+$DistDir = Join-Path $RepoRoot "dist"
+$StandaloneDir = Join-Path $DistDir "RebuttalSidecar"
+$StandaloneExe = Join-Path $StandaloneDir "RebuttalSidecar.exe"
+$OneFileExe = Join-Path $DistDir "RebuttalSidecar.exe"
 
 if ($RegisterContextMenu) {
-    if (-not (Test-Path $ExePath)) {
-        Write-Error "Compiled binary not found at $ExePath. Run build_nuitka.ps1 first."
+    $TargetExe = if ($OneFile) { $OneFileExe } elseif (Test-Path $StandaloneExe) { $StandaloneExe } else { $OneFileExe }
+    if (-not (Test-Path $TargetExe)) {
+        Write-Error "Compiled binary not found at $TargetExe. Run build_nuitka.ps1 first."
     }
     $regKey = "HKCU:\Software\Classes\Directory\shell\RebuttalSidecar"
     New-Item -Path $regKey -Force | Out-Null
     Set-ItemProperty -Path $regKey -Name "(Default)" -Value "用 Rebuttal Sidecar 打开"
-    Set-ItemProperty -Path $regKey -Name "Icon" -Value "$ExePath,0"
+    Set-ItemProperty -Path $regKey -Name "Icon" -Value "$TargetExe,0"
     New-Item -Path "$regKey\command" -Force | Out-Null
-    Set-ItemProperty -Path "$regKey\command" -Name "(Default)" -Value "`"$ExePath`" `"%1`""
-    Write-Host "Registered Explorer context menu under HKCU."
+    Set-ItemProperty -Path "$regKey\command" -Name "(Default)" -Value "`"$TargetExe`" `"%1`""
+    Write-Host "Registered Explorer context menu under HKCU -> $TargetExe"
     exit 0
 }
 
@@ -48,13 +53,25 @@ if ((Get-Command cl -ErrorAction SilentlyContinue) -or ((Test-Path $vswhere) -an
 $SrcDir = Join-Path $RepoRoot "src"
 $MainPy = Join-Path $SrcDir "main.py"
 $WebDir = Join-Path $RepoRoot "web"
-$DistDir = Join-Path $RepoRoot "dist"
 $env:PYTHONPATH = $SrcDir
 
-Write-Host "Building RebuttalSidecar.exe with Nuitka ($($compilerArgs[0]))..."
+$modeArgs = @("--standalone")
+if ($OneFile) {
+    $modeArgs += "--onefile"
+    Write-Host "Building RebuttalSidecar.exe (onefile portable) with Nuitka ($($compilerArgs[0]))..."
+} else {
+    if (Test-Path $StandaloneDir) {
+        Remove-Item -Path $StandaloneDir -Recurse -Force
+    }
+    $MainDist = Join-Path $DistDir "main.dist"
+    if (Test-Path $MainDist) {
+        Remove-Item -Path $MainDist -Recurse -Force
+    }
+    Write-Host "Building RebuttalSidecar (fast standalone DLL directory) with Nuitka ($($compilerArgs[0]))..."
+}
+
 & $PythonExe -m nuitka `
-    --standalone `
-    --onefile `
+    @modeArgs `
     @compilerArgs `
     --windows-console-mode=disable `
     --windows-icon-from-ico="$IconPath" `
@@ -75,4 +92,13 @@ Write-Host "Building RebuttalSidecar.exe with Nuitka ($($compilerArgs[0]))..."
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
-Write-Host "Built Nuitka standalone release binary: $ExePath"
+
+if (-not $OneFile) {
+    $MainDist = Join-Path $DistDir "main.dist"
+    if (Test-Path $MainDist) {
+        Move-Item -Path $MainDist -Destination $StandaloneDir
+    }
+    Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
+} else {
+    Write-Host "Built Nuitka onefile release binary: $OneFileExe"
+}

@@ -6,6 +6,8 @@ import calendar
 import os
 import smtplib
 import sys
+import threading
+import time
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -232,15 +234,31 @@ def _reminder_command_line() -> str:
     return f'"{runner}" "{main_py}" --check-reminders'
 
 
-def get_windows_reminder_task_status() -> bool:
+_TASK_STATUS_LOCK = threading.Lock()
+_TASK_STATUS_CACHE: tuple[float, bool] | None = None
+_TASK_STATUS_TTL_SEC = 60.0
+
+
+def get_windows_reminder_task_status(force_refresh: bool = False) -> bool:
+    global _TASK_STATUS_CACHE
     if os.name != "nt":
         return False
+    now = time.monotonic()
+    with _TASK_STATUS_LOCK:
+        if not force_refresh and _TASK_STATUS_CACHE is not None:
+            ts, val = _TASK_STATUS_CACHE
+            if (now - ts) < _TASK_STATUS_TTL_SEC:
+                return val
     res = run_cmd(["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME], timeout=10)
-    return res.returncode == 0
+    ok = res.returncode == 0
+    with _TASK_STATUS_LOCK:
+        _TASK_STATUS_CACHE = (time.monotonic(), ok)
+    return ok
 
 
 def set_windows_reminder_task(enabled: bool, daily_time: str = "09:30") -> dict:
     """Create or delete a non-admin daily Windows Scheduled Task for patent deadline reminders."""
+    global _TASK_STATUS_CACHE
     if os.name != "nt":
         return {"enabled": False, "supported": False, "message": "仅支持 Windows 计划任务"}
 
@@ -250,6 +268,8 @@ def set_windows_reminder_task(enabled: bool, daily_time: str = "09:30") -> dict:
 
     if not enabled:
         run_cmd(["schtasks", "/Delete", "/F", "/TN", WINDOWS_TASK_NAME], timeout=10)
+        with _TASK_STATUS_LOCK:
+            _TASK_STATUS_CACHE = (time.monotonic(), False)
         return {"enabled": False, "supported": True, "message": "已关闭 Windows 每日定时提醒"}
 
     tr = _reminder_command_line()
@@ -257,6 +277,9 @@ def set_windows_reminder_task(enabled: bool, daily_time: str = "09:30") -> dict:
         ["schtasks", "/Create", "/F", "/SC", "DAILY", "/ST", clean_time, "/TN", WINDOWS_TASK_NAME, "/TR", tr],
         timeout=15,
     )
+    if res.returncode == 0:
+        with _TASK_STATUS_LOCK:
+            _TASK_STATUS_CACHE = (time.monotonic(), True)
     if res.returncode != 0:
         raise RuntimeError(f"创建 Windows 计划任务失败: {res.stderr.strip() or res.stdout.strip()}")
     return {"enabled": True, "supported": True, "daily_time": clean_time, "message": f"已注册每日 {clean_time} 专利缴费提醒任务"}

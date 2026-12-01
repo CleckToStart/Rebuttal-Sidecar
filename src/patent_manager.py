@@ -108,6 +108,7 @@ class PatentManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._self_writes: dict[Path, float] = {}
+        self._numeral_cache: dict[tuple, dict] = {}
 
     def was_written_recently(self, path: Path, window_sec: float = 0.6) -> bool:
         resolved = path.resolve()
@@ -340,22 +341,41 @@ class PatentManager:
         if numerals is None:
             numerals = self.load_meta(patent_dir).get("reference_numerals", [])
 
-        corpus_parts: list[str] = []
         disc = patent_dir / "disclosure.md"
-        if disc.is_file():
-            corpus_parts.append(disc.read_text(encoding="utf-8", errors="replace"))
+        disc_mtime = disc.stat().st_mtime_ns if disc.is_file() else 0
+
         sub_dir = patent_dir / "submissions"
+        latest_docx: Path | None = None
+        latest_docx_sig: tuple[str, int] = ("", 0)
         if sub_dir.is_dir():
             docx_files = sorted(
                 (p for p in sub_dir.glob("*.docx") if not p.name.startswith("~$")),
-                key=lambda p: p.stat().st_mtime,
+                key=lambda p: p.stat().st_mtime_ns,
                 reverse=True,
             )
             if docx_files:
-                try:
-                    corpus_parts.append(parse_docx(docx_files[0])["plain_text"])
-                except ValueError:
-                    pass
+                latest_docx = docx_files[0]
+                latest_docx_sig = (latest_docx.name, latest_docx.stat().st_mtime_ns)
+
+        cache_key = (
+            str(patent_dir.resolve()),
+            disc_mtime,
+            latest_docx_sig,
+            json.dumps(numerals or [], ensure_ascii=False, sort_keys=True),
+        )
+        with self._lock:
+            cached = self._numeral_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        corpus_parts: list[str] = []
+        if disc.is_file():
+            corpus_parts.append(disc.read_text(encoding="utf-8", errors="replace"))
+        if latest_docx is not None:
+            try:
+                corpus_parts.append(parse_docx(latest_docx)["plain_text"])
+            except ValueError:
+                pass
         corpus = "\n".join(corpus_parts)
 
         declared_codes: set[str] = set()
@@ -398,11 +418,16 @@ class PatentManager:
             if c not in declared_codes and not (1990 <= int(c) <= 2099):
                 undeclared_set.add(c)
 
-        return {
+        res = {
             "items": results,
             "undeclared": sorted(undeclared_set),
             "missing_count": sum(1 for r in results if r["status"] != "ok"),
         }
+        with self._lock:
+            if len(self._numeral_cache) >= 32:
+                self._numeral_cache.clear()
+            self._numeral_cache[cache_key] = res
+        return res
 
     def add_raw_feedback_batch(self, patent_dir: Path, source_label: str, raw_text: str) -> dict:
         clean = raw_text.strip()

@@ -2,11 +2,61 @@
 
 from __future__ import annotations
 
+import copy
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from proc_utils import run_cmd
+
+_GIT_CACHE_LOCK = threading.Lock()
+_HISTORY_CACHE: dict[tuple, dict] = {}
+_BASELINES_CACHE: dict[tuple, dict] = {}
+_MAX_CACHE_ENTRIES = 64
+
+
+def git_repo_stamp(git_root: Path) -> tuple:
+    """Compute a fast, subprocess-free repository state stamp (<0.05 ms)."""
+    git_entry = git_root / ".git"
+    if not git_entry.exists():
+        return ()
+    git_dir = git_entry
+    if git_entry.is_file():
+        try:
+            first_line = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+            if first_line.lower().startswith("gitdir:"):
+                cand = Path(first_line[7:].strip())
+                git_dir = cand if cand.is_absolute() else (git_root / cand).resolve()
+        except OSError:
+            return ()
+
+    head_text = ""
+    ref_target = ""
+    head_file = git_dir / "HEAD"
+    try:
+        head_text = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if head_text.startswith("ref: "):
+            ref_file = git_dir / head_text[5:].strip()
+            if ref_file.is_file():
+                ref_target = ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        pass
+
+    def _stat_sig(p: Path) -> tuple[int, int]:
+        try:
+            st = p.stat()
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return 0, 0
+
+    return (
+        head_text,
+        ref_target,
+        _stat_sig(git_dir / "packed-refs"),
+        _stat_sig(git_dir / "refs" / "tags"),
+        _stat_sig(git_dir / "refs" / "heads"),
+    )
 
 DOCUMENTCLASS_RE = re.compile(r"\\documentclass\b")
 TRANSLATION_STEM_RE = re.compile(r"(?:^|[_\-])(zh|cn|translated|translation)(?:$|[_\-])")
@@ -267,6 +317,12 @@ def _parse_commit_lines(stdout: str, kind: str = "commit") -> list[dict]:
 
 def discover_manuscript_history_paths(git_root: Path, manuscript_dir: Path, entry_name: str = "") -> dict:
     """Discover current and pre-relocation Git paths for a manuscript across moves and file splits."""
+    cache_key = (str(git_root.resolve()), git_repo_stamp(git_root), str(manuscript_dir.resolve()), entry_name)
+    with _GIT_CACHE_LOCK:
+        cached = _HISTORY_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
     rel_dir = _posix_rel_dir(manuscript_dir, git_root)
     entry_tex = find_entry_tex(manuscript_dir, preferred_name=entry_name)
     ename = entry_name or (entry_tex.name if entry_tex else "main.tex")
@@ -377,7 +433,12 @@ def discover_manuscript_history_paths(git_root: Path, manuscript_dir: Path, entr
     except OSError:
         pass
 
-    return {"dirs": dirs, "root_files": root_files}
+    result = {"dirs": dirs, "root_files": root_files}
+    with _GIT_CACHE_LOCK:
+        if len(_HISTORY_CACHE) >= _MAX_CACHE_ENTRIES:
+            _HISTORY_CACHE.clear()
+        _HISTORY_CACHE[cache_key] = copy.deepcopy(result)
+    return result
 
 
 def resolve_manuscript_tree_at_ref(
@@ -469,12 +530,35 @@ def verify_git_baseline_ref(ws: WorkspacePaths, manuscript_name: str, ref: str) 
 
 def list_baselines(ws: WorkspacePaths, manuscript_name: str, include_all_commits: bool = False) -> dict:
     """Return _archive and Git baselines across directory relocations, optionally including repo-wide commits."""
+    archive_dir = ws.manuscripts_dir / "_archive"
+    try:
+        arc_mtime = archive_dir.stat().st_mtime_ns if archive_dir.is_dir() else 0
+    except OSError:
+        arc_mtime = 0
+    stamp = git_repo_stamp(ws.git_root) if ws.git_root else ()
+    b_key = (
+        str(ws.manuscripts_dir.resolve()),
+        manuscript_name,
+        bool(include_all_commits),
+        arc_mtime,
+        stamp,
+    )
+    with _GIT_CACHE_LOCK:
+        cached = _BASELINES_CACHE.get(b_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
     archives = list_archive_baselines(ws.manuscripts_dir)
     git_baselines: list[dict] = []
     meta = {"tracked_paths": [], "relocated": False, "all_commits": include_all_commits}
 
     if not ws.git_root:
-        return {"archive": archives, "git": git_baselines, "meta": meta}
+        res_no_git = {"archive": archives, "git": git_baselines, "meta": meta}
+        with _GIT_CACHE_LOCK:
+            if len(_BASELINES_CACHE) >= _MAX_CACHE_ENTRIES:
+                _BASELINES_CACHE.clear()
+            _BASELINES_CACHE[b_key] = copy.deepcopy(res_no_git)
+        return res_no_git
 
     manuscript_dir = (ws.manuscripts_dir / manuscript_name).resolve()
     try:
@@ -542,4 +626,9 @@ def list_baselines(ws: WorkspacePaths, manuscript_name: str, include_all_commits
     except OSError:
         pass
 
-    return {"archive": archives, "git": git_baselines, "meta": meta}
+    result = {"archive": archives, "git": git_baselines, "meta": meta}
+    with _GIT_CACHE_LOCK:
+        if len(_BASELINES_CACHE) >= _MAX_CACHE_ENTRIES:
+            _BASELINES_CACHE.clear()
+        _BASELINES_CACHE[b_key] = copy.deepcopy(result)
+    return result

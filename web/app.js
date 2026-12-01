@@ -247,24 +247,64 @@ function sidecarApp() {
     showTerminalPresetModal: false,
     terminalPresetForm: { shell: "auto", presets: [] },
     _termResizeObserver: null,
+    _toolbarResizeObserver: null,
+    figureCacheBust: 1,
+    isLoadingPatentDoc: false,
+    isRunningPatentDiff: false,
+    toolbarCanScrollLeft: false,
+    toolbarCanScrollRight: false,
 
     async init() {
-      await Promise.all([
-        this.loadSettings(),
-        this.loadWorkspace(),
-        this.loadPatentState(),
-        this.loadMcpInfo(),
-        this.initTerminalMeta(),
-      ]);
+      await this.loadSettings();
+      if (this.activeWorkbench === "patent") {
+        await this.loadPatentState();
+        Promise.allSettled([this.loadWorkspace(), this.loadMcpInfo(), this.initTerminalMeta()]);
+      } else {
+        await this.loadWorkspace();
+        Promise.allSettled([this.loadPatentState(), this.loadMcpInfo(), this.initTerminalMeta()]);
+      }
       await this.syncDesktopShellState();
       this.connectSSE();
+      this.$nextTick(() => {
+        this.updateToolbarScrollState();
+        if (!this._toolbarResizeObserver && typeof ResizeObserver !== "undefined" && this.$refs.toolbarTrack) {
+          this._toolbarResizeObserver = new ResizeObserver(() => this.updateToolbarScrollState());
+          this._toolbarResizeObserver.observe(this.$refs.toolbarTrack);
+        }
+      });
       window.addEventListener("keydown", (e) => {
         if (e.ctrlKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
           e.preventDefault();
           this.toggleTerminal();
         }
       });
-      window.addEventListener("resize", () => this.fitActiveTerminal());
+      window.addEventListener("resize", () => {
+        this.fitActiveTerminal();
+        this.updateToolbarScrollState();
+      });
+    },
+
+    updateToolbarScrollState() {
+      const el = this.$refs.toolbarTrack;
+      if (!el) return;
+      this.toolbarCanScrollLeft = el.scrollLeft > 4;
+      this.toolbarCanScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    },
+
+    scrollToolbarBy(dx) {
+      const el = this.$refs.toolbarTrack;
+      if (!el) return;
+      el.scrollBy({ left: dx, behavior: "smooth" });
+    },
+
+    onToolbarWheel(ev) {
+      const el = this.$refs.toolbarTrack;
+      if (!el || el.scrollWidth <= el.clientWidth + 2) return;
+      if (Math.abs(ev.deltaY) >= Math.abs(ev.deltaX)) {
+        el.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+        this.updateToolbarScrollState();
+      }
     },
 
     async syncDesktopShellState() {
@@ -326,6 +366,11 @@ function sidecarApp() {
     toggleSidebar(next) {
       this.sidebarExpanded = typeof next === "boolean" ? next : !this.sidebarExpanded;
       writeBoolPref("rs_sidebar_expanded", this.sidebarExpanded);
+      this.$nextTick(() => this.updateToolbarScrollState());
+      setTimeout(() => {
+        this.updateToolbarScrollState();
+        this.fitActiveTerminal();
+      }, 240);
     },
 
     toggleTodoCollapse() {
@@ -378,6 +423,7 @@ function sidecarApp() {
       });
       es.addEventListener("PATENT_FILES_CHANGED", async () => {
         if (this.activeWorkbench === "patent" && this.patent.patent_dir && !this.patentEditingMd) {
+          this.figureCacheBust += 1;
           await this.loadPatentState();
         }
       });
@@ -1357,6 +1403,7 @@ function sidecarApp() {
       if (wb === "patent") {
         await this.loadPatentState();
       }
+      this.$nextTick(() => this.updateToolbarScrollState());
     },
 
     async jumpToPatentAlert(alert) {
@@ -1563,11 +1610,14 @@ function sidecarApp() {
 
     async loadPatentDocument() {
       if (!this.patent.patent_dir || !this.patentDocRel) return;
+      this.isLoadingPatentDoc = true;
       try {
         const q = new URLSearchParams({ rel: this.patentDocRel, rev: this.patentDocRev || "" });
         this.patentDoc = await apiJson(`/api/patents/document?${q.toString()}`);
       } catch (err) {
         this.showToast(err.message);
+      } finally {
+        this.isLoadingPatentDoc = false;
       }
     },
 
@@ -1620,11 +1670,14 @@ function sidecarApp() {
 
     async runPatentDiff() {
       if (!this.patent.patent_dir) return;
+      this.isRunningPatentDiff = true;
       const q = new URLSearchParams(this.patentDiffForm);
       try {
         this.patentDiffResult = await apiJson(`/api/patents/diff?${q.toString()}`);
       } catch (err) {
         this.showToast(`对比失败: ${err.message}`);
+      } finally {
+        this.isRunningPatentDiff = false;
       }
     },
 
@@ -1663,6 +1716,7 @@ function sidecarApp() {
           body: JSON.stringify({ pick_dialog: true }),
         });
         if (!res.cancelled && res.state) {
+          this.figureCacheBust += 1;
           this.applyPatentState(res.state);
           this.showToast(`已导入附图: ${res.filename}`);
         }

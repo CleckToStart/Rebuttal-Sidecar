@@ -1362,13 +1362,26 @@ class SidecarApp:
         if not target.is_file():
             return HTTPResponse(body="Not Found", status=404)
 
+        stat = target.stat()
+        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        norm_rel = rel_path.replace("\\", "/").lstrip("/")
+        is_vendor = norm_rel.startswith(("vendor/", "pdfjs/")) or norm_rel == "favicon.svg"
+        cache_ctrl = "public, max-age=86400" if is_vendor else "no-cache"
+
+        if (request.get_header("If-None-Match") or "").strip() == etag:
+            return HTTPResponse(
+                body="",
+                status=304,
+                headers={"ETag": etag, "Cache-Control": cache_ctrl},
+            )
+
         suffix = target.suffix.lower()
         content_type = MIME_OVERRIDES.get(suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         data = target.read_bytes()
         return HTTPResponse(
             body=data,
             status=200,
-            headers={"Content-Type": content_type, "Cache-Control": "no-store"},
+            headers={"Content-Type": content_type, "ETag": etag, "Cache-Control": cache_ctrl},
         )
 
     def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
