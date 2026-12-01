@@ -1,0 +1,869 @@
+"""Standard agent-agnostic MCP Server (Streamable HTTP + Stdio) for Rebuttal Sidecar."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from demo_workspace import ensure_demo_workspace
+from docx_engine import export_markdown_to_docx
+from patent_manager import ensure_demo_patent
+from patent_timeline import collect_all_patent_alerts
+from patent_vcs import create_snapshot, list_snapshots
+from scanner import list_baselines
+
+MCP_PROTOCOL_LATEST = "2025-03-26"
+MCP_PROTOCOL_SUPPORTED = ("2025-03-26", "2024-11-05")
+SERVER_INFO = {
+    "name": "rebuttal-sidecar",
+    "version": "1.1.0",
+}
+
+
+def default_runtime_path(config_path: Path | None = None) -> Path:
+    if config_path is not None:
+        return config_path.parent / "runtime.json"
+    base = Path(os.environ.get("APPDATA") or Path.home())
+    return base / "RebuttalSidecar" / "runtime.json"
+
+
+def write_runtime_info(runtime_path: Path, info: dict) -> None:
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = runtime_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, runtime_path)
+
+
+def clear_runtime_info(runtime_path: Path, pid: int | None = None) -> None:
+    if not runtime_path.is_file():
+        return
+    if pid is not None:
+        try:
+            raw = json.loads(runtime_path.read_text(encoding="utf-8"))
+            if raw.get("pid") != pid:
+                return
+        except (OSError, json.JSONDecodeError):
+            pass
+    try:
+        runtime_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _post_jsonrpc(url: str, payload: Any, auth_token: str = "", timeout: float = 20.0) -> tuple[int, Any]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        if not raw:
+            return resp.status, None
+        return resp.status, json.loads(raw)
+
+
+def discover_live_mcp_url(
+    runtime_path: Path | None = None,
+    timeout: float = 0.35,
+) -> tuple[str, str] | None:
+    """Return (mcp_url, auth_token) if a running GUI/headless Sidecar responds to ping."""
+    path = runtime_path or default_runtime_path()
+    if not path.is_file():
+        return None
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    url = str(info.get("mcp_url", "")).strip()
+    token = str(info.get("auth_token", "")).strip()
+    if not url:
+        return None
+    try:
+        status, body = _post_jsonrpc(
+            url,
+            {"jsonrpc": "2.0", "id": "__ping__", "method": "ping"},
+            auth_token=token,
+            timeout=timeout,
+        )
+        if status == 200 and isinstance(body, dict) and "result" in body:
+            return url, token
+    except (OSError, urllib.error.URLError, ValueError):
+        return None
+    return None
+
+
+def _jsonrpc_ok(req_id: Any, result: Any) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _jsonrpc_err(req_id: Any, code: int, message: str, data: Any = None) -> dict:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _tool_ok(payload: Any) -> dict:
+    text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, indent=2)
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def _tool_err(message: str) -> dict:
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def _obj_schema(properties: dict[str, dict], required: list[str] | None = None) -> dict:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _str_prop(description: str, enum: list[str] | None = None) -> dict:
+    prop: dict[str, Any] = {"type": "string", "description": description}
+    if enum:
+        prop["enum"] = enum
+    return prop
+
+
+def _bool_prop(description: str) -> dict:
+    return {"type": "boolean", "description": description}
+
+
+def build_connection_info(base_url: str, mcp_cfg: dict, exe_path: str = "") -> dict:
+    """Build client-agnostic connection details plus copy-ready JSON and TOML config snippets."""
+    mcp_url = f"{base_url.rstrip('/')}/mcp"
+    resolved_exe = exe_path or str(Path(sys.executable).resolve())
+    is_python_host = Path(resolved_exe).name.lower().startswith("python")
+    if is_python_host:
+        stdio_cmd = resolved_exe
+        stdio_args = [str(Path(__file__).resolve().parent / "main.py"), "--mcp"]
+    else:
+        stdio_cmd = resolved_exe
+        stdio_args = ["--mcp"]
+
+    require_auth = bool(mcp_cfg.get("require_auth"))
+    token = str(mcp_cfg.get("auth_token", "")).strip()
+
+    http_entry: dict[str, Any] = {"url": mcp_url}
+    if require_auth and token:
+        http_entry["headers"] = {"Authorization": f"Bearer {token}"}
+
+    json_http = json.dumps({"mcpServers": {"rebuttal-sidecar": http_entry}}, ensure_ascii=False, indent=2)
+    json_stdio = json.dumps(
+        {"mcpServers": {"rebuttal-sidecar": {"command": stdio_cmd, "args": stdio_args}}},
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    escaped_cmd = stdio_cmd.replace("\\", "\\\\")
+    args_toml = ", ".join(f'"{a.replace(chr(92), chr(92) * 2)}"' for a in stdio_args)
+    toml_lines = [
+        "[mcp_servers.rebuttal_sidecar]",
+        f'url = "{mcp_url}"',
+    ]
+    if require_auth and token:
+        toml_lines.append(f'# Authorization: Bearer {token}')
+    toml_lines.extend(
+        [
+            "",
+            "# Or Stdio mode (auto-connects to running desktop app if open):",
+            "[mcp_servers.rebuttal_sidecar_stdio]",
+            f'command = "{escaped_cmd}"',
+            f"args = [{args_toml}]",
+        ]
+    )
+
+    return {
+        "enabled": bool(mcp_cfg.get("enabled", True)),
+        "fixed_port": int(mcp_cfg.get("fixed_port", 0) or 0),
+        "require_auth": require_auth,
+        "auth_token": token,
+        "base_url": base_url.rstrip("/"),
+        "mcp_url": mcp_url,
+        "stdio_command": stdio_cmd,
+        "stdio_args": stdio_args,
+        "snippets": {
+            "json_http": json_http,
+            "json_stdio": json_stdio,
+            "toml": "\n".join(toml_lines),
+        },
+        "tools": [
+            {"name": spec["name"], "description": spec["description"]}
+            for spec in TOOL_DEFINITIONS
+        ],
+    }
+
+
+TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "get_sidecar_status",
+        "description": "Get active workbench (paper/patent), open paper workspace, active manuscript, active patent directory, MCP status, and patent deadline alerts.",
+        "inputSchema": _obj_schema({}),
+    },
+    {
+        "name": "list_projects",
+        "description": "List saved recent/pinned paper workspaces and patent projects from Rebuttal Sidecar history.",
+        "inputSchema": _obj_schema({}),
+    },
+    {
+        "name": "open_project",
+        "description": "Open a paper workspace or patent project by path (pass path='demo' to open the built-in sample project). Syncs immediately to the desktop UI.",
+        "inputSchema": _obj_schema(
+            {
+                "kind": _str_prop("Project type to open.", enum=["paper", "patent"]),
+                "path": _str_prop("Directory path or 'demo' for the built-in sample project."),
+                "name": _str_prop("Optional display title / custom project name."),
+                "patent_type": _str_prop("Optional patent type when initializing a new patent.", enum=["invention", "utility_model", "design"]),
+            },
+            required=["kind", "path"],
+        ),
+    },
+    {
+        "name": "list_paper_manuscripts",
+        "description": "List LaTeX manuscripts, companion documents (Title Page, Highlights, Translation, etc.), and available Git/archive baselines in the open paper workspace.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript folder name (defaults to currently active manuscript)."),
+                "include_all_commits": _bool_prop("Include non-TeX repo commits when listing Git baselines."),
+            }
+        ),
+    },
+    {
+        "name": "list_review_todos",
+        "description": "List reviewer comment Todo items for a manuscript, with optional reviewer/status filters.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "reviewer": _str_prop("Optional exact reviewer name filter, e.g. 'Reviewer #1'."),
+                "status": _str_prop("Optional status filter.", enum=["pending", "agent_done", "verified"]),
+            }
+        ),
+    },
+    {
+        "name": "upsert_review_todo",
+        "description": "Create or update a reviewer comment Todo item in .rebuttal_todo.json and refresh the UI via SSE. Omit 'id' to create; provide existing 'id' to update.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "id": _str_prop("Existing Todo ID (e.g. 'R1-C1') to update, or omit/provide new ID to create."),
+                "reviewer": _str_prop("Reviewer label, e.g. 'Reviewer #1'."),
+                "summary": _str_prop("Summary of the reviewer comment."),
+                "target_location": _str_prop("Target section/line/figure, e.g. 'Section 4.2, Eq. 3'."),
+                "status": _str_prop("Todo status.", enum=["pending", "agent_done", "verified"]),
+                "response_draft": _str_prop("Drafted rebuttal response text."),
+            }
+        ),
+    },
+    {
+        "name": "delete_review_todo",
+        "description": "Delete a reviewer Todo item by ID from .rebuttal_todo.json and refresh the UI.",
+        "inputSchema": _obj_schema(
+            {
+                "id": _str_prop("Todo ID to delete (e.g. 'R1-C2')."),
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+            },
+            required=["id"],
+        ),
+    },
+    {
+        "name": "export_rebuttal_letter",
+        "description": "Export the structured reviewer response letter draft in Markdown or LaTeX format.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "format": _str_prop("Output format.", enum=["md", "tex"]),
+            }
+        ),
+    },
+    {
+        "name": "trigger_latex_compile",
+        "description": "Check LaTeX compile status/errors or trigger a sandboxed Clean + Diff compilation for a manuscript or companion .tex file.",
+        "inputSchema": _obj_schema(
+            {
+                "action": _str_prop("'status' reads cached state/errors; 'compile' enqueues compilation.", enum=["status", "compile"]),
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "target_tex": _str_prop("Optional companion .tex filename when compiling a companion doc instead of the main manuscript."),
+                "engine": _str_prop("Optional engine override.", enum=["auto", "xelatex", "pdflatex", "lualatex"]),
+            }
+        ),
+    },
+    {
+        "name": "get_patent_overview",
+        "description": "Get active patent metadata, documents, figures, snapshot history, reference numeral check, lifecycle stage, and CNIPA fee schedule.",
+        "inputSchema": _obj_schema({}),
+    },
+    {
+        "name": "read_patent_document",
+        "description": "Read a .md or .docx patent document (optionally from a historical snapshot revision), returning structured blocks, plain text, Word Track Changes (<w:ins>/<w:del>), and anchored comments.",
+        "inputSchema": _obj_schema(
+            {
+                "rel_path": _str_prop("Relative path inside patent dir, e.g. 'disclosure.md' or 'submissions/交底书_v1.docx'."),
+                "rev": _str_prop("Optional Git snapshot commit hash or tag to inspect historical version."),
+            }
+        ),
+    },
+    {
+        "name": "save_patent_markdown",
+        "description": "Write updated Markdown content to a .md file in the active patent directory, re-run reference numeral consistency check, and sync the desktop UI.",
+        "inputSchema": _obj_schema(
+            {
+                "content": _str_prop("Full Markdown content to save."),
+                "rel_path": _str_prop("Target .md relative path (defaults to 'disclosure.md')."),
+            },
+            required=["content"],
+        ),
+    },
+    {
+        "name": "diff_patent_documents",
+        "description": "Compute structured cross-version or cross-file diff between two patent documents (.md and/or .docx, working tree or snapshot revisions).",
+        "inputSchema": _obj_schema(
+            {
+                "left_rel": _str_prop("Left document relative path (defaults to 'disclosure.md')."),
+                "left_rev": _str_prop("Optional Git rev for left document; omit for working tree."),
+                "right_rel": _str_prop("Right document relative path (defaults to 'disclosure.md')."),
+                "right_rev": _str_prop("Optional Git rev for right document; omit for working tree."),
+            }
+        ),
+    },
+    {
+        "name": "patent_feedback_manage",
+        "description": "Manage patent agent/examiner feedback in the active patent project: list feedback, record raw fuzzy text batches, import comments from a .docx, create/update structured items, or export the clarification/reply sheet.",
+        "inputSchema": _obj_schema(
+            {
+                "action": _str_prop(
+                    "Operation to perform.",
+                    enum=["list", "add_raw", "import_docx", "upsert_item", "export_reply"],
+                ),
+                "source_label": _str_prop("For add_raw: label such as '微信-王代理'."),
+                "raw_text": _str_prop("For add_raw: unedited fuzzy feedback text."),
+                "rel_docx": _str_prop("For import_docx: relative path to .docx file with Word comments."),
+                "id": _str_prop("For upsert_item: existing item ID (e.g. 'AG-1') to update, or omit to add new."),
+                "source": _str_prop("For upsert_item: 'agent' | 'examiner' | 'internal'.", enum=["agent", "examiner", "internal"]),
+                "category": _str_prop("For upsert_item: feedback category.", enum=["claim_scope", "tech_detail", "figure_mark", "novelty_inventive", "clarify_needed"]),
+                "status": _str_prop("For upsert_item: resolution status.", enum=["pending", "need_confirm", "revised", "resolved"]),
+                "original_fuzzy_note": _str_prop("For upsert_item: verbatim fuzzy quote."),
+                "action_plan": _str_prop("For upsert_item: decomposed concrete editing action."),
+                "clarification_question": _str_prop("For upsert_item: question to confirm with agent/inventor."),
+                "target_section": _str_prop("For upsert_item: affected disclosure section or module numeral."),
+                "reply_draft": _str_prop("For upsert_item: response/argument draft."),
+            },
+            required=["action"],
+        ),
+    },
+    {
+        "name": "patent_check_numerals",
+        "description": "Verify consistency between declared patent reference numerals (e.g. 101-模块) and disclosure/submission text, flagging missing or undeclared numerals.",
+        "inputSchema": _obj_schema({}),
+    },
+    {
+        "name": "patent_snapshot_and_export",
+        "description": "Create or list transparent local Git snapshots, or export Markdown disclosure to formatted Chinese A4 Word .docx (with optional snapshot).",
+        "inputSchema": _obj_schema(
+            {
+                "action": _str_prop("Operation to run.", enum=["list_snapshots", "snapshot", "export_docx"]),
+                "message": _str_prop("For snapshot: snapshot description message."),
+                "tag": _str_prop("For snapshot: optional milestone tag."),
+                "source_md": _str_prop("For export_docx: source Markdown path (defaults to 'disclosure.md')."),
+                "filename": _str_prop("For export_docx: output .docx filename under submissions/."),
+                "snapshot": _bool_prop("For export_docx: also create a snapshot after exporting."),
+            },
+            required=["action"],
+        ),
+    },
+]
+
+RESOURCE_DEFINITIONS: list[dict[str, str]] = [
+    {
+        "uri": "sidecar://status",
+        "name": "Rebuttal Sidecar Status",
+        "description": "Live JSON snapshot of active workbench, paper workspace, active patent, and patent alerts.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "sidecar://paper/todos",
+        "name": "Active Manuscript Reviewer Todos",
+        "description": "Live JSON content of .rebuttal_todo.json for the active manuscript.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "sidecar://patent/overview",
+        "name": "Active Patent Overview",
+        "description": "Live JSON overview of metadata, documents, figures, numerals, feedback, and fee schedule.",
+        "mimeType": "application/json",
+    },
+]
+
+
+class McpServer:
+    """Protocol handler bridging MCP JSON-RPC requests onto SidecarApp."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    def handle_jsonrpc(self, raw_payload: Any) -> tuple[Any | None, int]:
+        """Process a parsed JSON-RPC object or batch; returns (response_obj_or_None, http_status)."""
+        if isinstance(raw_payload, list):
+            if not raw_payload:
+                return _jsonrpc_err(None, -32600, "Invalid empty JSON-RPC batch"), 400
+            replies = []
+            for item in raw_payload:
+                resp = self._handle_single(item)
+                if resp is not None:
+                    replies.append(resp)
+            return (replies, 200) if replies else (None, 202)
+
+        if not isinstance(raw_payload, dict):
+            return _jsonrpc_err(None, -32600, "Invalid JSON-RPC request"), 400
+
+        resp = self._handle_single(raw_payload)
+        return (resp, 200) if resp is not None else (None, 202)
+
+    def _handle_single(self, req: Any) -> dict | None:
+        if not isinstance(req, dict) or req.get("jsonrpc") != "2.0" or not isinstance(req.get("method"), str):
+            req_id = req.get("id") if isinstance(req, dict) else None
+            return _jsonrpc_err(req_id, -32600, "Invalid JSON-RPC 2.0 request")
+
+        method = req["method"]
+        params = req.get("params") if isinstance(req.get("params"), dict) else {}
+        has_id = "id" in req
+        req_id = req.get("id")
+
+        if method.startswith("notifications/") or not has_id:
+            return None
+
+        try:
+            if method == "initialize":
+                client_proto = str(params.get("protocolVersion") or MCP_PROTOCOL_LATEST)
+                proto = client_proto if client_proto in MCP_PROTOCOL_SUPPORTED else MCP_PROTOCOL_LATEST
+                return _jsonrpc_ok(
+                    req_id,
+                    {
+                        "protocolVersion": proto,
+                        "capabilities": {
+                            "tools": {"listChanged": False},
+                            "resources": {"subscribe": False, "listChanged": False},
+                        },
+                        "serverInfo": SERVER_INFO,
+                    },
+                )
+
+            if method == "ping":
+                return _jsonrpc_ok(req_id, {})
+
+            if method == "tools/list":
+                return _jsonrpc_ok(req_id, {"tools": TOOL_DEFINITIONS})
+
+            if method == "tools/call":
+                name = str(params.get("name", "")).strip()
+                args = params.get("arguments")
+                if args is None:
+                    args = {}
+                if not name or not isinstance(args, dict):
+                    return _jsonrpc_err(req_id, -32602, "tools/call requires string 'name' and object 'arguments'")
+                return _jsonrpc_ok(req_id, self._dispatch_tool(name, args))
+
+            if method == "resources/list":
+                return _jsonrpc_ok(req_id, {"resources": RESOURCE_DEFINITIONS})
+
+            if method == "resources/read":
+                uri = str(params.get("uri", "")).strip()
+                return _jsonrpc_ok(req_id, self._read_resource(uri))
+
+            if method == "prompts/list":
+                return _jsonrpc_ok(req_id, {"prompts": []})
+
+            return _jsonrpc_err(req_id, -32601, f"Method not found: {method}")
+        except ValueError as exc:
+            return _jsonrpc_err(req_id, -32602, str(exc))
+        except Exception as exc:
+            return _jsonrpc_err(req_id, -32603, f"Internal error: {exc}")
+
+    def _read_resource(self, uri: str) -> dict:
+        if uri == "sidecar://status":
+            data = self._tool_get_sidecar_status({})
+        elif uri == "sidecar://paper/todos":
+            data = self._tool_list_review_todos({})
+        elif uri == "sidecar://patent/overview":
+            data = self._tool_get_patent_overview({})
+        else:
+            raise ValueError(f"Unknown resource URI: {uri}")
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(data, ensure_ascii=False, indent=2),
+                }
+            ]
+        }
+
+    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict:
+        handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "get_sidecar_status": self._tool_get_sidecar_status,
+            "list_projects": self._tool_list_projects,
+            "open_project": self._tool_open_project,
+            "list_paper_manuscripts": self._tool_list_paper_manuscripts,
+            "list_review_todos": self._tool_list_review_todos,
+            "upsert_review_todo": self._tool_upsert_review_todo,
+            "delete_review_todo": self._tool_delete_review_todo,
+            "export_rebuttal_letter": self._tool_export_rebuttal_letter,
+            "trigger_latex_compile": self._tool_trigger_latex_compile,
+            "get_patent_overview": self._tool_get_patent_overview,
+            "read_patent_document": self._tool_read_patent_document,
+            "save_patent_markdown": self._tool_save_patent_markdown,
+            "diff_patent_documents": self._tool_diff_patent_documents,
+            "patent_feedback_manage": self._tool_patent_feedback_manage,
+            "patent_check_numerals": self._tool_patent_check_numerals,
+            "patent_snapshot_and_export": self._tool_patent_snapshot_and_export,
+        }
+        fn = handlers.get(name)
+        if fn is None:
+            return _tool_err(f"Unknown tool: {name}")
+        try:
+            return _tool_ok(fn(args))
+        except (ValueError, KeyError, FileNotFoundError, RuntimeError, OSError) as exc:
+            return _tool_err(str(exc))
+
+    def _resolve_manuscript(self, args: dict[str, Any]) -> tuple[str, Path]:
+        name = str(args.get("manuscript") or self.app.active_manuscript or "").strip()
+        if not name:
+            raise ValueError("当前未打开论文稿件，请先调用 open_project 打开论文工作区")
+        return name, self.app._manuscript_dir(name)
+
+    def _tool_get_sidecar_status(self, _args: dict[str, Any]) -> dict:
+        ws = self.app.get_workspace_payload()
+        pat = self.app.get_patent_state_payload()
+        base_url = f"http://127.0.0.1:{self.app.port}" if self.app.port else ""
+        return {
+            "active_workbench": self.app.config.active_workbench,
+            "http_url": base_url,
+            "mcp_url": f"{base_url}/mcp" if base_url else "",
+            "paper": {
+                "project_root": ws.get("project_root", ""),
+                "manuscripts_dir": ws.get("manuscripts_dir", ""),
+                "git_root": ws.get("git_root", ""),
+                "active_manuscript": ws.get("active_manuscript", ""),
+                "manuscript_count": len(ws.get("manuscripts") or []),
+            },
+            "patent": {
+                "patent_dir": pat.get("patent_dir", ""),
+                "title": (pat.get("meta") or {}).get("title", ""),
+                "stage": (pat.get("meta") or {}).get("stage", ""),
+                "document_count": len(pat.get("documents") or []),
+                "figure_count": len(pat.get("figures") or []),
+            },
+            "alerts": collect_all_patent_alerts(self.app.config),
+        }
+
+    def _tool_list_projects(self, _args: dict[str, Any]) -> dict:
+        return {
+            "paper_workspaces": self.app.config.workspace_history,
+            "patent_projects": self.app.config.patent_history,
+        }
+
+    def _tool_open_project(self, args: dict[str, Any]) -> dict:
+        kind = str(args.get("kind", "")).strip()
+        path_str = str(args.get("path", "")).strip()
+        custom_name = str(args.get("name", "")).strip()
+        if kind == "paper":
+            if path_str.lower() == "demo":
+                path_str = str(ensure_demo_workspace())
+            ws = self.app.open_workspace(path_str, custom_name=custom_name)
+            return {
+                "kind": "paper",
+                "project_root": ws.get("project_root", ""),
+                "active_manuscript": ws.get("active_manuscript", ""),
+                "manuscripts": [m["name"] for m in ws.get("manuscripts", [])],
+            }
+        if kind == "patent":
+            if path_str.lower() == "demo":
+                path_str = str(ensure_demo_patent(self.app.patent_mgr))
+            patent_type = str(args.get("patent_type", "invention")).strip() or "invention"
+            pat = self.app.open_patent(path_str, title=custom_name, patent_type=patent_type)
+            return {
+                "kind": "patent",
+                "patent_dir": pat.get("patent_dir", ""),
+                "title": (pat.get("meta") or {}).get("title", ""),
+                "documents": [d["rel_path"] for d in pat.get("documents", [])],
+            }
+        raise ValueError("kind must be 'paper' or 'patent'")
+
+    def _tool_list_paper_manuscripts(self, args: dict[str, Any]) -> dict:
+        ws_payload = self.app.get_workspace_payload()
+        if not ws_payload.get("project_root"):
+            raise ValueError("当前未打开论文工作区")
+        name = str(args.get("manuscript") or ws_payload.get("active_manuscript") or "").strip()
+        baselines: dict[str, Any] = {}
+        if name and self.app.workspace is not None:
+            include_all = bool(args.get("include_all_commits", False))
+            baselines = list_baselines(self.app.workspace, name, include_all_commits=include_all)
+        return {
+            "project_root": ws_payload.get("project_root", ""),
+            "active_manuscript": name,
+            "manuscripts": ws_payload.get("manuscripts", []),
+            "baselines": baselines,
+        }
+
+    def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:
+        name, mdir = self._resolve_manuscript(args)
+        doc = self.app.todo_mgr.load(mdir)
+        items = list(doc.get("items", []))
+        rev_filter = str(args.get("reviewer", "")).strip()
+        status_filter = str(args.get("status", "")).strip()
+        if rev_filter:
+            items = [i for i in items if i.get("reviewer") == rev_filter]
+        if status_filter:
+            items = [i for i in items if i.get("status") == status_filter]
+        return {
+            "manuscript": name,
+            "active_baseline": doc.get("active_baseline"),
+            "engine": doc.get("engine", "auto"),
+            "count": len(items),
+            "items": items,
+        }
+
+    def _tool_upsert_review_todo(self, args: dict[str, Any]) -> dict:
+        _, mdir = self._resolve_manuscript(args)
+        item_id = str(args.get("id", "")).strip()
+        doc = self.app.todo_mgr.load(mdir)
+        existing_ids = {i["id"] for i in doc.get("items", [])}
+        patch = {
+            k: args[k]
+            for k in ("reviewer", "summary", "target_location", "status", "response_draft")
+            if k in args and args[k] is not None
+        }
+        if item_id and item_id in existing_ids:
+            updated = self.app.todo_mgr.update_item(mdir, item_id, patch)
+            action = "updated"
+        else:
+            if item_id:
+                patch["id"] = item_id
+            updated = self.app.todo_mgr.add_item(mdir, patch)
+            action = "created"
+        self.app.broker.publish("TODO_UPDATED", updated)
+        return {"action": action, "doc": updated}
+
+    def _tool_delete_review_todo(self, args: dict[str, Any]) -> dict:
+        _, mdir = self._resolve_manuscript(args)
+        item_id = str(args.get("id", "")).strip()
+        if not item_id:
+            raise ValueError("Missing required parameter: id")
+        updated = self.app.todo_mgr.delete_item(mdir, item_id)
+        self.app.broker.publish("TODO_UPDATED", updated)
+        return {"deleted": item_id, "doc": updated}
+
+    def _tool_export_rebuttal_letter(self, args: dict[str, Any]) -> dict:
+        name, mdir = self._resolve_manuscript(args)
+        fmt = str(args.get("format", "md")).strip().lower()
+        fmt = fmt if fmt in ("md", "tex") else "md"
+        content = self.app.todo_mgr.export_response_letter(mdir, fmt=fmt)
+        return {"manuscript": name, "format": fmt, "content": content}
+
+    def _tool_trigger_latex_compile(self, args: dict[str, Any]) -> dict:
+        name, _ = self._resolve_manuscript(args)
+        action = str(args.get("action", "status")).strip()
+        if action == "compile":
+            target_tex = str(args.get("target_tex", "")).strip()
+            engine = args.get("engine")
+            return self.app.trigger_compile(name, engine=engine, target_tex=target_tex)
+        return self.app.coordinator.get_status(name, ws=self.app.workspace)
+
+    def _tool_get_patent_overview(self, _args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        return self.app.patent_mgr.get_patent_payload(
+            pdir,
+            advance_days=int(self.app.config.reminders.get("advance_days", 30)),
+        )
+
+    def _tool_read_patent_document(self, args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        rel = str(args.get("rel_path") or "disclosure.md").strip()
+        rev = str(args.get("rev", "")).strip()
+        return self.app.patent_mgr.preview_document(pdir, rel, rev)
+
+    def _tool_save_patent_markdown(self, args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        rel = str(args.get("rel_path") or "disclosure.md").strip().replace("\\", "/").lstrip("/")
+        content = str(args.get("content", ""))
+        target = (pdir / rel).resolve()
+        if pdir not in target.parents or target.suffix.lower() != ".md":
+            raise ValueError("仅支持保存当前专利目录内的 .md 文件")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        doc = self.app.patent_mgr.preview_document(pdir, rel)
+        numerals = self.app.patent_mgr.check_reference_numerals(pdir)
+        state = self.app.get_patent_state_payload()
+        self.app.broker.publish("PATENT_UPDATED", state)
+        return {"saved_rel": rel, "document": doc, "numeral_check": numerals}
+
+    def _tool_diff_patent_documents(self, args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        left_rel = str(args.get("left_rel") or "disclosure.md").strip()
+        left_rev = str(args.get("left_rev") or "").strip()
+        right_rel = str(args.get("right_rel") or left_rel).strip()
+        right_rev = str(args.get("right_rev") or "").strip()
+        return self.app.patent_mgr.diff_documents(pdir, left_rel, left_rev, right_rel, right_rev)
+
+    def _tool_patent_feedback_manage(self, args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        action = str(args.get("action", "list")).strip()
+        if action == "list":
+            meta = self.app.patent_mgr.load_meta(pdir)
+            return self.app.patent_mgr.load_feedback(pdir, meta.get("title", ""))
+        if action == "add_raw":
+            doc = self.app.patent_mgr.add_raw_feedback_batch(
+                pdir,
+                source_label=str(args.get("source_label", "")),
+                raw_text=str(args.get("raw_text", "")),
+            )
+            self.app.broker.publish("PATENT_UPDATED", self.app.get_patent_state_payload())
+            return {"feedback": doc}
+        if action == "import_docx":
+            rel_docx = str(args.get("rel_docx", "")).strip()
+            if not rel_docx:
+                raise ValueError("import_docx requires rel_docx")
+            res = self.app.patent_mgr.import_docx_comments_to_feedback(pdir, rel_docx)
+            self.app.broker.publish("PATENT_UPDATED", self.app.get_patent_state_payload())
+            return res
+        if action == "upsert_item":
+            item_id = str(args.get("id", "")).strip()
+            fb = self.app.patent_mgr.load_feedback(pdir)
+            existing_ids = {i.get("id") for i in fb.get("items", [])}
+            if item_id and item_id in existing_ids:
+                doc = self.app.patent_mgr.update_feedback_item(pdir, item_id, args)
+                op = "updated"
+            else:
+                doc = self.app.patent_mgr.add_feedback_item(pdir, args)
+                op = "created"
+            self.app.broker.publish("PATENT_UPDATED", self.app.get_patent_state_payload())
+            return {"action": op, "feedback": doc}
+        if action == "export_reply":
+            return {"format": "md", "content": self.app.patent_mgr.export_reply_sheet_md(pdir)}
+        raise ValueError(f"Unsupported patent_feedback_manage action: {action}")
+
+    def _tool_patent_check_numerals(self, _args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        meta = self.app.patent_mgr.load_meta(pdir)
+        return {
+            "declared_numerals": meta.get("reference_numerals", []),
+            "figures": self.app.patent_mgr.scan_figures(pdir, meta),
+            "check": self.app.patent_mgr.check_reference_numerals(pdir),
+        }
+
+    def _tool_patent_snapshot_and_export(self, args: dict[str, Any]) -> dict:
+        pdir = self.app._active_patent_path()
+        action = str(args.get("action", "list_snapshots")).strip()
+        if action == "list_snapshots":
+            return {"snapshots": list_snapshots(pdir)}
+        if action == "snapshot":
+            msg = str(args.get("message", "")).strip() or "chore(patent): MCP snapshot"
+            tag = str(args.get("tag", "")).strip()
+            res = create_snapshot(pdir, msg, tag=tag)
+            self.app.broker.publish("PATENT_UPDATED", self.app.get_patent_state_payload())
+            return {"snapshot": res}
+        if action == "export_docx":
+            rel_md = str(args.get("source_md") or "disclosure.md").strip()
+            src_md = (pdir / rel_md).resolve()
+            if not src_md.is_file():
+                raise FileNotFoundError(f"未找到 Markdown 源稿: {rel_md}")
+            meta = self.app.patent_mgr.load_meta(pdir)
+            out_name = str(args.get("filename", "")).strip()
+            if not out_name:
+                stem = (meta.get("title") or pdir.name).strip()[:40]
+                for bad in ("\\", "/", ":", "*", "?", '"', "<", ">", "|"):
+                    stem = stem.replace(bad, "_")
+                out_name = f"{stem}_交底书.docx"
+            if not out_name.lower().endswith(".docx"):
+                out_name += ".docx"
+            out_path = (pdir / "submissions" / Path(out_name).name).resolve()
+            export_markdown_to_docx(src_md.read_text(encoding="utf-8", errors="replace"), pdir, out_path, meta=meta)
+            snap = create_snapshot(pdir, f"export: 生成交底书 {out_path.name}") if args.get("snapshot") else None
+            self.app.broker.publish("PATENT_UPDATED", self.app.get_patent_state_payload())
+            return {"exported_rel": f"submissions/{out_path.name}", "snapshot": snap}
+        raise ValueError(f"Unsupported patent_snapshot_and_export action: {action}")
+
+
+def run_stdio_mcp_server(
+    app_factory: Callable[[], Any],
+    connect_url: str = "",
+    runtime_path: Path | None = None,
+    standalone: bool = False,
+) -> int:
+    """Run MCP JSON-RPC over stdin/stdout, proxying to live desktop app when available."""
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out_buf = getattr(sys.stdout, "buffer", None)
+    if in_buf is None or out_buf is None:
+        return 1
+
+    target_url = connect_url.strip()
+    target_token = ""
+    local_app: Any = None
+    local_mcp: McpServer | None = None
+
+    def _get_local_mcp() -> McpServer:
+        nonlocal local_app, local_mcp
+        if local_mcp is None:
+            local_app = app_factory()
+            local_mcp = local_app.mcp_server
+        return local_mcp
+
+    def _dispatch(payload: Any) -> Any | None:
+        nonlocal target_url, target_token
+        if not standalone:
+            if not target_url:
+                live = discover_live_mcp_url(runtime_path=runtime_path)
+                if live:
+                    target_url, target_token = live
+            if target_url:
+                try:
+                    _, resp_body = _post_jsonrpc(target_url, payload, auth_token=target_token)
+                    return resp_body
+                except (OSError, urllib.error.URLError, ValueError):
+                    target_url = ""
+                    target_token = ""
+        resp, _ = _get_local_mcp().handle_jsonrpc(payload)
+        return resp
+
+    try:
+        while True:
+            raw_line = in_buf.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                err = _jsonrpc_err(None, -32700, f"Parse error: {exc}")
+                out_buf.write((json.dumps(err, ensure_ascii=False) + "\n").encode("utf-8"))
+                out_buf.flush()
+                continue
+
+            resp = _dispatch(msg)
+            if resp is not None:
+                out_buf.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                out_buf.flush()
+    finally:
+        if local_app is not None:
+            local_app.stop()
+    return 0

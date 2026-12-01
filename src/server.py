@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
+import os
 import queue
+import secrets
 import socketserver
 import threading
 import wsgiref.simple_server
@@ -18,6 +21,13 @@ from config import AppConfig
 from demo_workspace import ensure_demo_workspace
 from diff_engine import CompileCoordinator
 from docx_engine import export_markdown_to_docx
+from mcp_server import (
+    McpServer,
+    build_connection_info,
+    clear_runtime_info,
+    default_runtime_path,
+    write_runtime_info,
+)
 from patent_manager import IMAGE_SUFFIXES, PatentManager, ensure_demo_patent
 from patent_timeline import (
     collect_all_patent_alerts,
@@ -32,6 +42,7 @@ from patent_vcs import (
 )
 from proc_utils import check_toolchain, scan_local_tex_installations
 from scanner import WorkspacePaths, list_baselines, resolve_workspace, scan_workspace, verify_git_baseline_ref
+from terminal_manager import TerminalManager
 from tex_installer import CTAN_MIRRORS, TexInstallerManager
 from todo_manager import TodoManager
 from watcher import ManuscriptWatcher, PatentWatcher
@@ -148,6 +159,10 @@ class SidecarApp:
         self.workspace_info: dict = self._empty_workspace_info()
         self.active_manuscript: str = ""
         self.active_patent_dir: str = ""
+
+        self._term_token: str = secrets.token_urlsafe(24)
+        self.mcp_server = McpServer(self)
+        self.terminal_mgr = TerminalManager(env_provider=self._terminal_env)
 
         self._httpd: ThreadingWSGIServer | None = None
         self._server_thread: threading.Thread | None = None
@@ -746,28 +761,6 @@ class SidecarApp:
 
             return stream()
 
-        @app.get("/api/events")
-        def sse_events():
-            response.content_type = "text/event-stream; charset=utf-8"
-            response.set_header("Cache-Control", "no-cache")
-            response.set_header("X-Accel-Buffering", "no")
-
-            client_q = self.broker.subscribe()
-
-            def stream():
-                try:
-                    yield ": connected\n\n"
-                    while True:
-                        try:
-                            msg = client_q.get(timeout=15)
-                            yield msg
-                        except queue.Empty:
-                            yield ": keepalive\n\n"
-                finally:
-                    self.broker.unsubscribe(client_q)
-
-            return stream()
-
         # ---------------- Patent Management Routes ----------------
 
         @app.get("/api/patents/state")
@@ -1114,9 +1107,252 @@ class SidecarApp:
             res = run_reminder_check(self.config, force=True)
             return _json_response(res)
 
+        # ---------------- MCP Server Routes ----------------
+
+        @app.post("/mcp")
+        def post_mcp():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden cross-origin MCP request"}, status=403)
+            mcp_cfg = self.config.mcp
+            if not mcp_cfg.get("enabled", True):
+                return _json_response({"error": "MCP server is disabled in settings"}, status=403)
+            if mcp_cfg.get("require_auth") and mcp_cfg.get("auth_token"):
+                auth_header = (request.get_header("Authorization") or "").strip()
+                expected = f"Bearer {mcp_cfg['auth_token']}"
+                if not hmac.compare_digest(auth_header, expected):
+                    return _json_response({"error": "Unauthorized MCP request"}, status=401)
+            try:
+                raw_bytes = request.body.read()
+                payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else None
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+                return HTTPResponse(
+                    body=json.dumps(err, ensure_ascii=False),
+                    status=400,
+                    headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+                )
+            reply, status = self.mcp_server.handle_jsonrpc(payload)
+            if reply is None:
+                return HTTPResponse(body="", status=status, headers={"Cache-Control": "no-store"})
+            return HTTPResponse(
+                body=json.dumps(reply, ensure_ascii=False),
+                status=status,
+                headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+            )
+
+        @app.get("/mcp")
+        def get_mcp():
+            return HTTPResponse(body="Use POST /mcp for JSON-RPC Streamable HTTP", status=405)
+
+        @app.delete("/mcp")
+        def delete_mcp():
+            return HTTPResponse(body="", status=200)
+
+        @app.get("/api/mcp/info")
+        def get_mcp_info():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            return _json_response(self._mcp_info_payload())
+
+        @app.put("/api/mcp/settings")
+        def put_mcp_settings():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            patch = dict(body)
+            if patch.pop("regenerate_token", False) or (
+                patch.get("require_auth") and not (patch.get("auth_token") or self.config.mcp.get("auth_token"))
+            ):
+                patch["auth_token"] = secrets.token_urlsafe(20)
+            self.config.update_mcp(patch)
+            self._refresh_runtime_file()
+            return _json_response(self._mcp_info_payload())
+
+        # ---------------- Built-in ConPTY Terminal Routes ----------------
+
+        @app.get("/api/terminal/info")
+        def get_terminal_info():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            return _json_response(
+                {
+                    "token": self._term_token,
+                    "default_cwd": self._default_terminal_cwd(),
+                    "sessions": self.terminal_mgr.list_sessions(),
+                    **self.config.terminal,
+                }
+            )
+
+        @app.put("/api/terminal/settings")
+        def put_terminal_settings():
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal request"}, status=403)
+            body = request.json or {}
+            updated = self.config.update_terminal(body)
+            return _json_response(
+                {
+                    "token": self._term_token,
+                    "default_cwd": self._default_terminal_cwd(),
+                    **updated,
+                }
+            )
+
+        @app.post("/api/terminal/sessions")
+        def post_terminal_session():
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal request"}, status=403)
+            body = request.json or {}
+            cwd = str(body.get("cwd") or self._default_terminal_cwd()).strip()
+            shell = str(body.get("shell") or self.config.terminal.get("shell") or "auto").strip()
+            command = str(body.get("command") or "").strip()
+            title = str(body.get("title") or "").strip()
+            cols = int(body.get("cols") or 100)
+            rows = int(body.get("rows") or 28)
+            try:
+                sess = self.terminal_mgr.create_session(
+                    cwd=cwd,
+                    shell=shell,
+                    command=command,
+                    title=title,
+                    cols=cols,
+                    rows=rows,
+                )
+                return _json_response({"session": sess}, status=201)
+            except (OSError, RuntimeError, ValueError) as exc:
+                return _json_response({"error": str(exc)}, status=500)
+
+        @app.get("/api/terminal/sessions/<sid>/stream")
+        def stream_terminal_session(sid: str):
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal stream"}, status=403)
+            try:
+                sess = self.terminal_mgr.get_session(sid)
+            except KeyError as exc:
+                return _json_response({"error": str(exc)}, status=404)
+
+            response.content_type = "text/event-stream; charset=utf-8"
+            response.set_header("Cache-Control", "no-cache")
+            response.set_header("X-Accel-Buffering", "no")
+
+            snapshot, sub_q, alive, exit_code = sess.subscribe()
+
+            def stream():
+                try:
+                    yield ": connected\n\n"
+                    if snapshot:
+                        yield f"event: data\ndata: {json.dumps({'d': snapshot}, ensure_ascii=False)}\n\n"
+                    if not alive:
+                        yield f"event: exit\ndata: {json.dumps({'code': exit_code if exit_code is not None else 0})}\n\n"
+                        return
+                    while True:
+                        try:
+                            kind, payload = sub_q.get(timeout=15)
+                            if kind == "data":
+                                yield f"event: data\ndata: {json.dumps({'d': payload}, ensure_ascii=False)}\n\n"
+                            elif kind == "exit":
+                                yield f"event: exit\ndata: {json.dumps({'code': payload})}\n\n"
+                                break
+                        except queue.Empty:
+                            yield ": keepalive\n\n"
+                finally:
+                    sess.unsubscribe(sub_q)
+
+            return stream()
+
+        @app.post("/api/terminal/sessions/<sid>/input")
+        def post_terminal_input(sid: str):
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal input"}, status=403)
+            body = request.json or {}
+            try:
+                self.terminal_mgr.write_input(sid, str(body.get("data", "")))
+                return _json_response({"ok": True})
+            except KeyError as exc:
+                return _json_response({"error": str(exc)}, status=404)
+
+        @app.post("/api/terminal/sessions/<sid>/resize")
+        def post_terminal_resize(sid: str):
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal resize"}, status=403)
+            body = request.json or {}
+            try:
+                res = self.terminal_mgr.resize_session(sid, int(body.get("cols") or 100), int(body.get("rows") or 28))
+                return _json_response(res)
+            except KeyError as exc:
+                return _json_response({"error": str(exc)}, status=404)
+
+        @app.delete("/api/terminal/sessions/<sid>")
+        def delete_terminal_session(sid: str):
+            if not self._check_term_auth():
+                return _json_response({"error": "Unauthorized terminal close"}, status=403)
+            try:
+                self.terminal_mgr.close_session(sid)
+                return _json_response({"closed": sid})
+            except KeyError as exc:
+                return _json_response({"error": str(exc)}, status=404)
+
         @app.get("/<filepath:path>")
         def static_files(filepath: str):
             return self._serve_static(filepath)
+
+    def _is_allowed_local_origin(self) -> bool:
+        origin = (request.get_header("Origin") or "").strip().lower()
+        if not origin or origin == "null":
+            return True
+        for prefix in ("http://127.0.0.1", "http://localhost", "http://[::1]"):
+            if origin == prefix or origin.startswith(prefix + ":"):
+                return True
+        return False
+
+    def _check_term_auth(self) -> bool:
+        if not self._is_allowed_local_origin():
+            return False
+        token = (request.get_header("X-Sidecar-Term-Token") or _qstr("token")).strip()
+        if not token:
+            return False
+        return hmac.compare_digest(token, self._term_token)
+
+    def _default_terminal_cwd(self) -> str:
+        if self.config.active_workbench == "patent" and self.active_patent_dir and Path(self.active_patent_dir).is_dir():
+            return self.active_patent_dir
+        proj = self.workspace_info.get("project_root", "")
+        if proj and Path(proj).is_dir():
+            return proj
+        if self.active_patent_dir and Path(self.active_patent_dir).is_dir():
+            return self.active_patent_dir
+        return str(Path.home())
+
+    def _terminal_env(self) -> dict[str, str]:
+        base_url = f"http://127.0.0.1:{self.port}" if self.port else ""
+        env = {
+            "REBUTTAL_SIDECAR_URL": base_url,
+            "REBUTTAL_SIDECAR_MCP_URL": f"{base_url}/mcp" if base_url else "",
+            "REBUTTAL_SIDECAR_WORKSPACE": self._default_terminal_cwd(),
+        }
+        token = self.config.mcp.get("auth_token", "").strip()
+        if self.config.mcp.get("require_auth") and token:
+            env["REBUTTAL_SIDECAR_MCP_TOKEN"] = token
+        return env
+
+    def _mcp_info_payload(self) -> dict:
+        base_url = f"http://127.0.0.1:{self.port}" if self.port else "http://127.0.0.1:0"
+        return build_connection_info(base_url, self.config.mcp)
+
+    def _refresh_runtime_file(self) -> None:
+        if not self.port:
+            return
+        mcp_cfg = self.config.mcp
+        info = {
+            "pid": os.getpid(),
+            "port": self.port,
+            "http_url": f"http://127.0.0.1:{self.port}",
+            "mcp_url": f"http://127.0.0.1:{self.port}/mcp",
+            "auth_token": mcp_cfg.get("auth_token", "") if mcp_cfg.get("require_auth") else "",
+        }
+        try:
+            write_runtime_info(default_runtime_path(self.config.path), info)
+        except OSError:
+            pass
 
     def _serve_static(self, rel_path: str) -> HTTPResponse:
         web_root = self.web_dir.resolve()
@@ -1136,9 +1372,22 @@ class SidecarApp:
         )
 
     def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
-        self._httpd = ThreadingWSGIServer((host, port), QuietWSGIHandler)
+        chosen_port = port
+        if chosen_port == 0:
+            pref = int(self.config.mcp.get("fixed_port") or 0)
+            if pref > 0:
+                try:
+                    self._httpd = ThreadingWSGIServer((host, pref), QuietWSGIHandler)
+                except OSError:
+                    self._httpd = ThreadingWSGIServer((host, 0), QuietWSGIHandler)
+            else:
+                self._httpd = ThreadingWSGIServer((host, 0), QuietWSGIHandler)
+        else:
+            self._httpd = ThreadingWSGIServer((host, chosen_port), QuietWSGIHandler)
+
         self._httpd.set_app(self.bottle)
         self.port = self._httpd.server_address[1]
+        self._refresh_runtime_file()
         self._server_thread = threading.Thread(
             target=self._httpd.serve_forever,
             name="sidecar-http",
@@ -1148,6 +1397,8 @@ class SidecarApp:
         return self.port
 
     def stop(self) -> None:
+        self.terminal_mgr.close_all()
+        clear_runtime_info(default_runtime_path(self.config.path), pid=os.getpid())
         self.watcher.stop()
         self.patent_watcher.stop()
         self.coordinator.stop()

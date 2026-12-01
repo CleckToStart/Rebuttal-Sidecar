@@ -65,6 +65,24 @@ DEFAULT_REMINDER_SETTINGS: dict = {
     },
 }
 
+DEFAULT_MCP_SETTINGS: dict = {
+    "enabled": True,
+    "fixed_port": 0,
+    "require_auth": False,
+    "auth_token": "",
+}
+
+DEFAULT_TERMINAL_SETTINGS: dict = {
+    "shell": "auto",
+    "presets": [
+        {"id": "claude", "label": "Claude Code", "command": "claude"},
+        {"id": "codex", "label": "Codex CLI", "command": "codex"},
+        {"id": "gemini", "label": "Gemini CLI", "command": "gemini"},
+    ],
+}
+
+VALID_TERMINAL_SHELLS = ("auto", "pwsh", "powershell", "cmd")
+
 
 def _normalize_patent_history_item(raw: dict) -> dict | None:
     path_str = str(raw.get("path", "")).strip()
@@ -141,6 +159,50 @@ def _normalize_compiler(raw: dict | None) -> dict:
     return merged
 
 
+def _normalize_mcp(raw: dict | None) -> dict:
+    merged = dict(DEFAULT_MCP_SETTINGS)
+    if not raw:
+        return merged
+    if "enabled" in raw:
+        merged["enabled"] = bool(raw["enabled"])
+    if "fixed_port" in raw:
+        try:
+            port = int(raw["fixed_port"])
+        except (TypeError, ValueError):
+            port = 0
+        merged["fixed_port"] = port if 1024 <= port <= 65535 else 0
+    if "require_auth" in raw:
+        merged["require_auth"] = bool(raw["require_auth"])
+    if "auth_token" in raw:
+        merged["auth_token"] = str(raw["auth_token"]).strip()
+    return merged
+
+
+def _normalize_terminal(raw: dict | None) -> dict:
+    merged = deepcopy(DEFAULT_TERMINAL_SETTINGS)
+    if not raw:
+        return merged
+    if raw.get("shell") in VALID_TERMINAL_SHELLS:
+        merged["shell"] = raw["shell"]
+    if isinstance(raw.get("presets"), list):
+        clean: list[dict] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(raw["presets"]):
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label", "")).strip()
+            cmd = str(item.get("command", "")).strip()
+            if not label or not cmd:
+                continue
+            pid = str(item.get("id") or f"preset_{idx + 1}").strip()
+            if pid in seen_ids:
+                pid = f"{pid}_{idx + 1}"
+            seen_ids.add(pid)
+            clean.append({"id": pid, "label": label, "command": cmd})
+        merged["presets"] = clean
+    return merged
+
+
 class AppConfig:
     """Manages persistent user settings and recent workspaces."""
 
@@ -158,6 +220,8 @@ class AppConfig:
             "patent_history": [],
             "compiler": dict(DEFAULT_COMPILER_SETTINGS),
             "reminders": deepcopy(DEFAULT_REMINDER_SETTINGS),
+            "mcp": dict(DEFAULT_MCP_SETTINGS),
+            "terminal": deepcopy(DEFAULT_TERMINAL_SETTINGS),
         }
         if not self.path.exists():
             return default
@@ -200,6 +264,8 @@ class AppConfig:
             "patent_history": pat_history,
             "compiler": _normalize_compiler(raw.get("compiler")),
             "reminders": _normalize_reminders(raw.get("reminders")),
+            "mcp": _normalize_mcp(raw.get("mcp")),
+            "terminal": _normalize_terminal(raw.get("terminal")),
         }
 
     def save(self) -> None:
@@ -405,3 +471,25 @@ class AppConfig:
         self.data["reminders"] = _normalize_reminders(combined)
         self.save()
         return self.reminders
+
+    @property
+    def mcp(self) -> dict:
+        return deepcopy(self.data["mcp"])
+
+    def update_mcp(self, patch: dict) -> dict:
+        combined = dict(self.data["mcp"])
+        combined.update(patch or {})
+        self.data["mcp"] = _normalize_mcp(combined)
+        self.save()
+        return self.mcp
+
+    @property
+    def terminal(self) -> dict:
+        return deepcopy(self.data["terminal"])
+
+    def update_terminal(self, patch: dict) -> dict:
+        combined = deepcopy(self.data["terminal"])
+        combined.update(patch or {})
+        self.data["terminal"] = _normalize_terminal(combined)
+        self.save()
+        return self.terminal

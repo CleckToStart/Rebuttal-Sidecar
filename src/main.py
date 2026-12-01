@@ -11,6 +11,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from config import AppConfig
+from mcp_server import default_runtime_path, run_stdio_mcp_server
 from patent_timeline import run_reminder_check
 from server import SidecarApp
 
@@ -195,24 +196,43 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
-
     parser = argparse.ArgumentParser(description="Rebuttal Sidecar — Local LaTeX Rebuttal & Patent Companion")
     parser.add_argument("workspace", nargs="?", default="", help="Project root or docs/manuscripts directory")
     parser.add_argument("--headless", action="store_true", help="Run local HTTP/SSE server without PyWebView window")
     parser.add_argument("--port", type=int, default=0, help="Local port to bind (default: random free port)")
     parser.add_argument("--check-reminders", action="store_true", help="Check patent deadlines and send due reminders")
+    parser.add_argument("--mcp", action="store_true", help="Run standard MCP server over stdio JSON-RPC")
+    parser.add_argument("--standalone", action="store_true", help="Do not proxy --mcp to a running desktop instance")
+    parser.add_argument("--connect-url", default="", help="Explicit HTTP /mcp endpoint URL for --mcp proxy mode")
     args = parser.parse_args(argv)
+
+    if not args.mcp:
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    elif sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+    web_dir = _resolve_resource_path("web")
+
+    if args.mcp:
+        return run_stdio_mcp_server(
+            app_factory=lambda: SidecarApp(
+                config=AppConfig(),
+                web_dir=web_dir,
+                initial_workspace=args.workspace,
+            ),
+            connect_url=args.connect_url,
+            runtime_path=default_runtime_path(),
+            standalone=args.standalone,
+        )
 
     if args.check_reminders:
         summary = run_reminder_check(AppConfig(), force=False)
         print(f"Patent reminder check: checked={summary['checked']} notified={summary['notified']}", flush=True)
         return 0
 
-    web_dir = _resolve_resource_path("web")
     icon_path = _resolve_resource_path("assets/icon.ico")
 
     app = SidecarApp(
