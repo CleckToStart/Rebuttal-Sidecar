@@ -1070,15 +1070,22 @@
                   </div>
 
                   <div class="patent-scroll-area">
-                    <div class="stage-stepper">
-                      <template x-for="st in patentStages" :key="st.key">
-                        <button
-                          class="stage-pill"
-                          :class="{ active: patentMetaForm.stage === st.key }"
-                          @click="patentMetaForm.stage = st.key"
-                          x-text="st.label"
-                        ></button>
-                      </template>
+                    <div class="meta-card-box">
+                      <div class="toolchain-header">
+                        <span>当前专利生命周期阶段（点击直接切换并自动保存）</span>
+                        <span class="role-chip" x-text="patentStageLabel(patentMetaForm.stage)"></span>
+                      </div>
+                      <div class="stage-stepper">
+                        <template x-for="st in patentStages" :key="st.key">
+                          <button
+                            class="stage-pill"
+                            :class="{ active: patentMetaForm.stage === st.key, done: patentStageIndex(st.key) < patentStageIndex(patentMetaForm.stage) }"
+                            @click="setPatentStage(st.key)"
+                            x-text="st.label"
+                          ></button>
+                        </template>
+                      </div>
+                      <div class="stage-hint-bar" x-text="patentStageHint(patentMetaForm.stage)"></div>
                     </div>
 
                     <div class="meta-card-box">
@@ -2024,6 +2031,77 @@
       <div class="modal-footer">
         <button class="btn btn-soft" @click="showTerminalPresetModal = false">取消</button>
         <button class="btn btn-indigo" @click="saveTerminalSettings()">保存配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dedicated Patent Reminder & Global Settings Modal -->
+  <div class="modal-backdrop" x-show="showPatentSettingsModal" @click.self="showPatentSettingsModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>专利提醒与全局设置</h3>
+        <button class="link-btn" @click="showPatentSettingsModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="meta-card-box">
+          <div class="toolchain-header">
+            <span>Windows 每日自动提醒计划任务（免常驻后台）</span>
+            <label class="toggle-pill" :class="{ active: reminderForm.task_registered }">
+              <input type="checkbox" :checked="reminderForm.task_registered" @change="toggleWindowsReminderTask($event.target.checked)" />
+              <span x-text="reminderForm.task_registered ? '计划任务: 已开启' : '计划任务: 未开启'"></span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>提前预警天数</label>
+              <input type="number" min="1" max="180" x-model.number="reminderForm.advance_days" />
+            </div>
+            <div class="form-field">
+              <label>每日提醒时间 (HH:MM)</label>
+              <input type="text" x-model="reminderForm.daily_time" placeholder="09:30" />
+            </div>
+          </div>
+        </div>
+
+        <div class="meta-card-box">
+          <div class="toolchain-header">
+            <span>可选 SMTP 邮件附加提醒</span>
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="reminderForm.smtp.enabled" />
+              <span>启用邮件通知</span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>SMTP 主机</label>
+              <input type="text" x-model="reminderForm.smtp.host" placeholder="smtp.qq.com" />
+            </div>
+            <div class="form-field">
+              <label>端口 (SSL 465)</label>
+              <input type="number" x-model.number="reminderForm.smtp.port" />
+            </div>
+            <div class="form-field">
+              <label>发件邮箱</label>
+              <input type="text" x-model="reminderForm.smtp.username" />
+            </div>
+            <div class="form-field">
+              <label>授权码</label>
+              <input type="password" x-model="reminderForm.smtp.password" />
+            </div>
+            <div class="form-field form-full">
+              <label>收件邮箱</label>
+              <div class="input-row">
+                <input type="text" x-model="reminderForm.smtp.to_email" />
+                <button class="btn btn-soft btn-sm" @click="testPatentReminder(true)">发送测试邮件</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-soft" @click="testPatentReminder(false)">测试桌面气泡提醒</button>
+        <button class="btn btn-indigo" @click="saveReminderSettings()">保存提醒配置</button>
+        <button class="btn btn-soft" @click="showPatentSettingsModal = false">关闭</button>
       </div>
     </div>
   </div>

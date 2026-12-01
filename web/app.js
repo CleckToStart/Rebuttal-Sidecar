@@ -184,6 +184,7 @@ function sidecarApp() {
     showAiPatentPopover: false,
     _patentPopoverTimer: null,
     showPatentModal: false,
+    showPatentSettingsModal: false,
     patentOpenForm: { path: "", name: "", patent_type: "invention" },
     showSnapshotModal: false,
     snapshotForm: { message: "", tag: "" },
@@ -1386,6 +1387,38 @@ function sidecarApp() {
       return (this.patentStages.find((x) => x.key === st) || { label: st || "草稿" }).label;
     },
 
+    patentStageIndex(st) {
+      const idx = this.patentStages.findIndex((x) => x.key === st);
+      return idx >= 0 ? idx : 0;
+    },
+
+    patentStageHint(st) {
+      const hints = {
+        drafting: "当前处于「交底撰写」阶段：完善技术交底书、附图及附图标记（101-模块名），完成后导出 Word 发给专利代理。",
+        agency_review: "当前处于「代理修改」阶段：在左侧看板接收代理模糊意见、对比代理修改稿 Word 修订与批注，并生成确认单。",
+        filed: "当前处于「递交受理」阶段：登记官方申请号与申请日，系统将据此锁定后续每年专利年费周年节点。",
+        prelim_exam: "当前处于「初审」阶段：关注形式补正与受理通知书，如有官方补正截止日可在下方添加自定义节点提醒。",
+        substantive_exam: "当前处于「实审 / OA」阶段：在左侧看板拆解审查员 OA 意见，留存快照记录每次答复调整。",
+        granted: "当前处于「授权维持」阶段：填写授权公告日与费减比例后，系统自动计算第 1~N 年度 CNIPA 年费与滞纳截止预警。",
+      };
+      return hints[st] || "";
+    },
+
+    async setPatentStage(stageKey) {
+      if (!this.patent.patent_dir) return;
+      this.patentMetaForm.stage = stageKey;
+      try {
+        const st = await apiJson("/api/patents/meta", {
+          method: "PUT",
+          body: JSON.stringify({ stage: stageKey }),
+        });
+        this.applyPatentState(st);
+        this.showToast(`已切换至「${this.patentStageLabel(stageKey)}」并自动保存`);
+      } catch (err) {
+        this.showToast(`切换阶段失败: ${err.message}`);
+      }
+    },
+
     async loadPatentState() {
       const st = await apiJson("/api/patents/state");
       this.applyPatentState(st);
@@ -1614,12 +1647,13 @@ function sidecarApp() {
       }
     },
 
-    openPatentSettings() {
-      if (this.patent.patent_dir) {
-        this.patentMainTab = "timeline";
-      } else {
-        this.openPatentModal();
+    async openPatentSettings() {
+      try {
+        await this.loadPatentState();
+      } catch {
+        // Ignore if no patent is active yet; reminder/SMTP settings are still editable.
       }
+      this.showPatentSettingsModal = true;
     },
 
     async importPatentFigure() {

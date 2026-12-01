@@ -1909,6 +1909,23 @@ body {
   border-color: var(--indigo);
 }
 
+.stage-pill.done {
+  background: #e6f7f4;
+  color: #0b4a43;
+  border-color: #9be7dc;
+}
+
+.stage-hint-bar {
+  margin-top: 9px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
 .fee-row {
   display: flex;
   justify-content: space-between;
