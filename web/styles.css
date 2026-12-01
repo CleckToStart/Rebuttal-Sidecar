@@ -1926,3 +1926,239 @@ body {
 .fee-urgent, .fee-grace_period, .fee-overdue { background: #fef2f2; border-color: #fecaca; }
 .fee-upcoming { background: #fffbeb; border-color: #fde68a; }
 .fee-paid { background: #f0fdf4; border-color: #bbf7d0; }
+
+/* Built-in Collapsible ConPTY Terminal Drawer */
+.terminal-drawer {
+  position: relative;
+  flex-shrink: 0;
+  background: #141625;
+  color: #e2e8f0;
+  border-radius: 18px;
+  border: 1px solid #2b2f4a;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 150px;
+}
+
+.terminal-resize-bar {
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 10;
+}
+
+.terminal-resize-bar::after {
+  content: "";
+  display: block;
+  width: 44px;
+  height: 3px;
+  margin: 2px auto 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.32);
+  transition: background 0.15s;
+}
+
+.terminal-resize-bar:hover::after {
+  background: #63dcc9;
+}
+
+.terminal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px 6px;
+  background: #1b1e32;
+  border-bottom: 1px solid #292d47;
+  flex-wrap: wrap;
+}
+
+.terminal-tabs-cluster,
+.terminal-tools-cluster {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.terminal-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(99, 220, 201, 0.16);
+  color: #63dcc9;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  background: #232740;
+  color: #cbd5e1;
+  font-size: 11.5px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.terminal-tab:hover {
+  background: #2d3252;
+  color: #fff;
+}
+
+.terminal-tab.active {
+  background: #2e3459;
+  color: #fff;
+  border-color: #63dcc9;
+}
+
+.term-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.term-dot.alive { background: #34d399; }
+.term-dot.dead { background: #94a3b8; }
+
+.term-tab-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1;
+}
+.term-tab-close:hover { opacity: 1; color: #fca5a5; }
+
+.term-action-btn,
+.term-preset-btn {
+  border: 1px solid #323759;
+  background: #22263e;
+  color: #cbd5e1;
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.term-action-btn:hover {
+  background: #2f3557;
+  color: #fff;
+}
+
+.term-preset-btn {
+  border-color: rgba(99, 220, 201, 0.35);
+  color: #8ce9db;
+}
+
+.term-preset-btn:hover {
+  background: rgba(99, 220, 201, 0.16);
+  border-color: #63dcc9;
+  color: #ffffff;
+}
+
+.terminal-viewport {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 10px 8px;
+  overflow: hidden;
+  background: #141625;
+}
+
+.terminal-viewport .xterm {
+  height: 100%;
+}
+
+/* MCP Modal */
+.mcp-endpoint-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mcp-ep-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-ep-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 112px;
+}
+
+.mcp-ep-row code {
+  flex: 1;
+  min-width: 180px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.mcp-code-pre {
+  margin: 0;
+  background: #141625;
+  color: #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 210px;
+}
+
+.mcp-copy-float {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.mcp-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.mcp-tool-row {
+  display: grid;
+  grid-template-columns: 205px 1fr;
+  gap: 8px;
+  align-items: start;
+  font-size: 12px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.mcp-tool-row code {
+  font-weight: 700;
+  color: var(--indigo);
+  word-break: break-word;
+}

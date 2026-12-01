@@ -1,6 +1,7 @@
 import Alpine from "/vendor/alpine.esm.min.js";
 
 let _pdfjsPromise = null;
+const _termInstances = new Map();
 async function getPdfJs() {
   if (!_pdfjsPromise) {
     _pdfjsPromise = import("/pdfjs/pdf.min.mjs").then((lib) => {
@@ -221,10 +222,48 @@ function sidecarApp() {
       { key: "granted", label: "授权维持" },
     ],
 
+    showMcpModal: false,
+    mcpSnippetTab: "json_http",
+    mcpInfo: {
+      enabled: true,
+      fixed_port: 0,
+      require_auth: false,
+      auth_token: "",
+      mcp_url: "",
+      stdio_command: "",
+      stdio_args: [],
+      snippets: {},
+      tools: [],
+    },
+    mcpForm: { enabled: true, fixed_port: 0, require_auth: false },
+
+    terminalOpen: false,
+    terminalHeight: 270,
+    terminalToken: "",
+    terminalConfig: { shell: "auto", presets: [] },
+    terminalSessions: [],
+    activeTerminalId: "",
+    showTerminalPresetModal: false,
+    terminalPresetForm: { shell: "auto", presets: [] },
+    _termResizeObserver: null,
+
     async init() {
-      await Promise.all([this.loadSettings(), this.loadWorkspace(), this.loadPatentState()]);
+      await Promise.all([
+        this.loadSettings(),
+        this.loadWorkspace(),
+        this.loadPatentState(),
+        this.loadMcpInfo(),
+        this.initTerminalMeta(),
+      ]);
       await this.syncDesktopShellState();
       this.connectSSE();
+      window.addEventListener("keydown", (e) => {
+        if (e.ctrlKey && !e.altKey && (e.key === "`" || e.code === "Backquote")) {
+          e.preventDefault();
+          this.toggleTerminal();
+        }
+      });
+      window.addEventListener("resize", () => this.fitActiveTerminal());
     },
 
     async syncDesktopShellState() {
@@ -1901,6 +1940,422 @@ function sidecarApp() {
      ]
    }
 3. 如你同时修改了 disclosure.md，请将该条 status 标为 "revised"，保存文件后软件会自动同步刷新看板。`;
+    },
+
+    // ---------------- MCP Server Controls ----------------
+
+    async loadMcpInfo() {
+      try {
+        const info = await apiJson("/api/mcp/info");
+        this.mcpInfo = info;
+        this.mcpForm = {
+          enabled: Boolean(info.enabled),
+          fixed_port: Number(info.fixed_port || 0),
+          require_auth: Boolean(info.require_auth),
+        };
+      } catch {
+        // Ignore on initial boot if unavailable.
+      }
+    },
+
+    async openMcpModal() {
+      await this.loadMcpInfo();
+      this.showMcpModal = true;
+    },
+
+    mcpConfigSnippet() {
+      const snips = this.mcpInfo?.snippets || {};
+      return snips[this.mcpSnippetTab] || snips.json_http || "";
+    },
+
+    async saveMcpSettings() {
+      try {
+        const prevPort = Number(this.mcpInfo.fixed_port || 0);
+        const info = await apiJson("/api/mcp/settings", {
+          method: "PUT",
+          body: JSON.stringify(this.mcpForm),
+        });
+        this.mcpInfo = info;
+        this.mcpForm = {
+          enabled: Boolean(info.enabled),
+          fixed_port: Number(info.fixed_port || 0),
+          require_auth: Boolean(info.require_auth),
+        };
+        if (Number(info.fixed_port || 0) !== prevPort) {
+          this.showToast("MCP 设置已保存（首选端口将在下次启动软件时生效）");
+        } else {
+          this.showToast("MCP 设置已保存");
+        }
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    async regenerateMcpToken() {
+      try {
+        const info = await apiJson("/api/mcp/settings", {
+          method: "PUT",
+          body: JSON.stringify({ ...this.mcpForm, regenerate_token: true }),
+        });
+        this.mcpInfo = info;
+        this.showToast("已生成新的 MCP Bearer Token");
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    // ---------------- Built-in ConPTY Terminal ----------------
+
+    async initTerminalMeta() {
+      try {
+        const info = await apiJson("/api/terminal/info");
+        this.terminalToken = info.token || "";
+        this.terminalConfig = {
+          shell: info.shell || "auto",
+          presets: Array.isArray(info.presets) ? info.presets : [],
+        };
+        this.terminalSessions = Array.isArray(info.sessions) ? info.sessions : [];
+      } catch {
+        // Ignore on non-supported platforms.
+      }
+    },
+
+    async _termApi(url, options = {}) {
+      return apiJson(url, {
+        ...options,
+        headers: {
+          "X-Sidecar-Term-Token": this.terminalToken,
+          ...(options.headers || {}),
+        },
+      });
+    },
+
+    activeProjectDir() {
+      if (this.activeWorkbench === "patent" && this.patent?.patent_dir) {
+        return this.patent.patent_dir;
+      }
+      if (this.workspace?.project_root) {
+        return this.workspace.project_root;
+      }
+      return this.patent?.patent_dir || "";
+    },
+
+    async toggleTerminal(force) {
+      const next = typeof force === "boolean" ? force : !this.terminalOpen;
+      this.terminalOpen = next;
+      if (!next) return;
+      if (!this.terminalToken) {
+        await this.initTerminalMeta();
+      }
+      this._ensureTermResizeObserver();
+      await this.$nextTick();
+      if (this.terminalSessions.length === 0) {
+        await this.createTerminalSession();
+      } else if (this.activeTerminalId) {
+        this._attachActiveXtermDom();
+        this.fitActiveTerminal(true);
+      }
+    },
+
+    _ensureTermResizeObserver() {
+      if (this._termResizeObserver || typeof ResizeObserver === "undefined") return;
+      const host = this.$refs.terminalHost;
+      if (!host) return;
+      this._termResizeObserver = new ResizeObserver(() => {
+        if (this.terminalOpen) this.fitActiveTerminal();
+      });
+      this._termResizeObserver.observe(host);
+    },
+
+    startTerminalResize(ev) {
+      const startY = ev.clientY;
+      const startH = this.terminalHeight;
+      const maxH = Math.max(240, Math.floor(window.innerHeight * 0.68));
+      const onMove = (m) => {
+        const delta = startY - m.clientY;
+        this.terminalHeight = Math.max(150, Math.min(maxH, startH + delta));
+        this.fitActiveTerminal();
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        this.fitActiveTerminal();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+
+    async createTerminalSession(options = {}) {
+      if (!this.terminalToken) {
+        await this.initTerminalMeta();
+      }
+      try {
+        const body = {
+          cwd: options.cwd || this.activeProjectDir() || "",
+          shell: options.shell || this.terminalConfig.shell || "auto",
+          command: options.command || "",
+          title: options.title || "",
+          cols: 100,
+          rows: 26,
+        };
+        const res = await this._termApi("/api/terminal/sessions", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        const sess = res.session;
+        this.terminalSessions = [...this.terminalSessions, sess];
+        this.activeTerminalId = sess.id;
+        this.terminalOpen = true;
+        await this.$nextTick();
+        this._mountXtermSession(sess.id);
+      } catch (err) {
+        this.showToast(`终端启动失败: ${err.message}`);
+      }
+    },
+
+    async launchTerminalPreset(preset) {
+      await this.createTerminalSession({
+        cwd: this.activeProjectDir() || "",
+        command: preset.command,
+        title: preset.label,
+      });
+    },
+
+    switchTerminalTab(sid) {
+      if (this.activeTerminalId === sid) return;
+      this.activeTerminalId = sid;
+      this.$nextTick(() => {
+        this._attachActiveXtermDom();
+        this.fitActiveTerminal(true);
+      });
+    },
+
+    _mountXtermSession(sid) {
+      if (_termInstances.has(sid)) {
+        this._attachActiveXtermDom();
+        this.fitActiveTerminal(true);
+        return;
+      }
+      const TermCtor = window.Terminal;
+      const FitCtor = window.FitAddon?.FitAddon;
+      if (!TermCtor || !FitCtor) {
+        this.showToast("xterm.js 前端库未加载");
+        return;
+      }
+
+      const term = new TermCtor({
+        cursorBlink: true,
+        fontSize: 13,
+        fontFamily: 'Consolas, "Cascadia Mono", "Microsoft YaHei Mono", monospace',
+        scrollback: 5000,
+        theme: {
+          background: "#141625",
+          foreground: "#e2e8f0",
+          cursor: "#63dcc9",
+          selectionBackground: "rgba(99, 220, 201, 0.28)",
+          black: "#1e2238",
+          red: "#f87171",
+          green: "#34d399",
+          yellow: "#fbbf24",
+          blue: "#60a5fa",
+          magenta: "#c084fc",
+          cyan: "#2dd4bf",
+          white: "#e2e8f0",
+        },
+      });
+      const fitAddon = new FitCtor();
+      term.loadAddon(fitAddon);
+
+      const container = document.createElement("div");
+      container.style.width = "100%";
+      container.style.height = "100%";
+      term.open(container);
+
+      const inst = {
+        term,
+        fitAddon,
+        container,
+        es: null,
+        inputChain: Promise.resolve(),
+      };
+      _termInstances.set(sid, inst);
+
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.code === "KeyC" && term.hasSelection()) {
+          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.code === "KeyV") {
+          navigator.clipboard?.readText().then((txt) => {
+            if (txt) this._sendTerminalInput(sid, txt);
+          }).catch(() => {});
+          return false;
+        }
+        return true;
+      });
+
+      term.onData((data) => {
+        this._sendTerminalInput(sid, data);
+      });
+
+      term.onResize(({ cols, rows }) => {
+        this._termApi(`/api/terminal/sessions/${encodeURIComponent(sid)}/resize`, {
+          method: "POST",
+          body: JSON.stringify({ cols, rows }),
+        }).catch(() => {});
+      });
+
+      this._connectTerminalStream(sid, inst);
+      this._attachActiveXtermDom();
+      requestAnimationFrame(() => {
+        this.fitActiveTerminal(true);
+      });
+    },
+
+    _attachActiveXtermDom() {
+      const host = this.$refs.terminalHost;
+      if (!host) return;
+      const inst = _termInstances.get(this.activeTerminalId);
+      host.innerHTML = "";
+      if (inst) {
+        host.appendChild(inst.container);
+      } else if (this.activeTerminalId) {
+        this._mountXtermSession(this.activeTerminalId);
+      }
+    },
+
+    _connectTerminalStream(sid, inst) {
+      if (inst.es) {
+        inst.es.close();
+      }
+      const streamUrl = `/api/terminal/sessions/${encodeURIComponent(sid)}/stream?token=${encodeURIComponent(this.terminalToken)}`;
+      const es = new EventSource(streamUrl);
+      inst.es = es;
+      es.addEventListener("data", (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.d) inst.term.write(msg.d);
+        } catch {
+          // Ignore malformed frame.
+        }
+      });
+      es.addEventListener("exit", (ev) => {
+        let code = 0;
+        try {
+          code = JSON.parse(ev.data).code ?? 0;
+        } catch {
+          code = 0;
+        }
+        inst.term.write(`\r\n\x1b[90m[进程已退出，退出码 ${code}]\x1b[0m\r\n`);
+        this.terminalSessions = this.terminalSessions.map((s) =>
+          s.id === sid ? { ...s, alive: false, exit_code: code } : s
+        );
+        es.close();
+      });
+    },
+
+    _sendTerminalInput(sid, data) {
+      const inst = _termInstances.get(sid);
+      const send = () =>
+        this._termApi(`/api/terminal/sessions/${encodeURIComponent(sid)}/input`, {
+          method: "POST",
+          body: JSON.stringify({ data }),
+        }).catch(() => {});
+      if (inst) {
+        inst.inputChain = inst.inputChain.then(send);
+      } else {
+        send();
+      }
+    },
+
+    fitActiveTerminal(focus = false) {
+      if (!this.terminalOpen || !this.activeTerminalId) return;
+      const inst = _termInstances.get(this.activeTerminalId);
+      if (!inst) return;
+      try {
+        inst.fitAddon.fit();
+        if (focus) inst.term.focus();
+      } catch {
+        // Ignore fit when hidden/zero-size.
+      }
+    },
+
+    clearActiveTerminal() {
+      const inst = _termInstances.get(this.activeTerminalId);
+      inst?.term?.clear();
+      inst?.term?.focus();
+    },
+
+    cdTerminalToActiveProject() {
+      const dir = this.activeProjectDir();
+      if (!dir) {
+        this.showToast("当前没有打开论文或专利目录");
+        return;
+      }
+      if (!this.activeTerminalId) {
+        this.createTerminalSession({ cwd: dir });
+        return;
+      }
+      const escaped = dir.replace(/"/g, '\\"');
+      this._sendTerminalInput(this.activeTerminalId, `cd "${escaped}"\r`);
+      this.fitActiveTerminal(true);
+    },
+
+    async closeTerminalSession(sid) {
+      const inst = _termInstances.get(sid);
+      if (inst) {
+        inst.es?.close();
+        inst.term?.dispose();
+        _termInstances.delete(sid);
+      }
+      this.terminalSessions = this.terminalSessions.filter((s) => s.id !== sid);
+      await this._termApi(`/api/terminal/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" }).catch(() => {});
+      if (this.activeTerminalId === sid) {
+        this.activeTerminalId = this.terminalSessions[0]?.id || "";
+        await this.$nextTick();
+        this._attachActiveXtermDom();
+        this.fitActiveTerminal(true);
+      }
+      if (this.terminalSessions.length === 0) {
+        this.terminalOpen = false;
+      }
+    },
+
+    openTerminalPresetModal() {
+      this.terminalPresetForm = {
+        shell: this.terminalConfig.shell || "auto",
+        presets: (this.terminalConfig.presets || []).map((p) => ({ ...p })),
+      };
+      this.showTerminalPresetModal = true;
+    },
+
+    addTerminalPresetRow() {
+      this.terminalPresetForm.presets.push({
+        id: `custom_${Date.now()}`,
+        label: "",
+        command: "",
+      });
+    },
+
+    removeTerminalPresetRow(idx) {
+      this.terminalPresetForm.presets.splice(idx, 1);
+    },
+
+    async saveTerminalSettings() {
+      try {
+        const res = await this._termApi("/api/terminal/settings", {
+          method: "PUT",
+          body: JSON.stringify(this.terminalPresetForm),
+        });
+        this.terminalConfig = {
+          shell: res.shell || "auto",
+          presets: res.presets || [],
+        };
+        this.showTerminalPresetModal = false;
+        this.showToast("终端与预设配置已保存");
+      } catch (err) {
+        this.showToast(err.message);
+      }
     },
   };
 }

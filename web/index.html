@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rebuttal Sidecar</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/vendor/xterm/xterm.css" />
   <link rel="stylesheet" href="/styles.css" />
+  <script src="/vendor/xterm/xterm.js"></script>
+  <script src="/vendor/xterm/addon-fit.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body x-data="sidecarApp" x-cloak :class="{ 'desktop-frameless': isDesktopShell, 'is-maximized': isWindowMaximized }">
@@ -44,6 +47,12 @@
           </button>
           <button class="rail-btn" @click="activeWorkbench === 'paper' ? openImportModal() : openPatentModal()" :title="activeWorkbench === 'paper' ? '导入项目工程' : '新建或导入专利'">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6m-3-3h6"/></svg>
+          </button>
+          <button class="rail-btn" :class="{ active: terminalOpen }" @click="toggleTerminal()" title="内置 AI 终端 (Ctrl+`)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 10l3 3-3 3"/><line x1="12" y1="16" x2="17" y2="16"/></svg>
+          </button>
+          <button class="rail-btn" @click="openMcpModal()" title="MCP Server 接入与配置">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v6"/><path d="M8 6v4"/><path d="M16 6v4"/><path d="M6 10h12v3a6 6 0 0 1-12 0v-3z"/><path d="M12 19v3"/></svg>
           </button>
           <button class="rail-btn" @click="openHelpModal(activeWorkbench === 'patent' ? 'patent_init' : 'init')" title="帮助与 AI 提示词助手">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 1c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>
@@ -413,6 +422,13 @@
             </button>
           </template>
 
+          <button class="btn btn-soft btn-sm" @click="openMcpModal()" title="查看标准 MCP Server 接入地址、配置模板与工具列表">🔌 MCP</button>
+          <button
+            class="btn btn-sm"
+            :class="terminalOpen ? 'btn-indigo' : 'btn-soft'"
+            @click="toggleTerminal()"
+            title="展开/收起内置 ConPTY 终端 (Ctrl+`)"
+          >⌨ 终端</button>
           <button class="btn btn-soft btn-sm" @click="openHelpModal(activeWorkbench === 'patent' ? 'patent_init' : 'init')" title="帮助与 AI 助手提示词">帮助</button>
 
           <template x-if="isDesktopShell">
@@ -1207,6 +1223,45 @@
           </main>
         </template>
       </div>
+
+      <!-- Collapsible Built-in ConPTY Terminal Drawer -->
+      <section class="terminal-drawer" x-show="terminalOpen" :style="'height:' + terminalHeight + 'px'">
+        <div class="terminal-resize-bar" @pointerdown.prevent="startTerminalResize($event)" title="上下拖拽调整终端高度"></div>
+        <div class="terminal-header">
+          <div class="terminal-tabs-cluster">
+            <span class="terminal-badge">ConPTY</span>
+            <template x-for="sess in terminalSessions" :key="sess.id">
+              <div
+                class="terminal-tab"
+                :class="{ active: activeTerminalId === sess.id, dead: !sess.alive }"
+                @click="switchTerminalTab(sess.id)"
+                :title="sess.cwd + (sess.alive ? '' : ' (已退出)')"
+              >
+                <span class="term-dot" :class="sess.alive ? 'alive' : 'dead'"></span>
+                <span x-text="sess.title"></span>
+                <button class="term-tab-close" @click.stop="closeTerminalSession(sess.id)" title="关闭终端会话">✕</button>
+              </div>
+            </template>
+            <button class="term-action-btn" @click="createTerminalSession()" title="新建空白 Shell 会话">+ 新建</button>
+          </div>
+
+          <div class="terminal-tools-cluster">
+            <template x-for="preset in (terminalConfig.presets || [])" :key="preset.id">
+              <button
+                class="term-preset-btn"
+                @click="launchTerminalPreset(preset)"
+                :title="'在当前工作区启动: ' + preset.command"
+                x-text="'▶ ' + preset.label"
+              ></button>
+            </template>
+            <button class="term-action-btn" @click="cdTerminalToActiveProject()" title="将当前终端切换至活跃论文/专利目录">📂 cd 当前项目</button>
+            <button class="term-action-btn" @click="openTerminalPresetModal()" title="配置默认 Shell 与快捷启动预设">⚙ 预设</button>
+            <button class="term-action-btn" @click="clearActiveTerminal()" title="清屏">清屏</button>
+            <button class="term-action-btn" @click="toggleTerminal(false)" title="收起终端 (Ctrl+`)">▾ 收起</button>
+          </div>
+        </div>
+        <div class="terminal-viewport" x-ref="terminalHost"></div>
+      </section>
     </div>
   </div>
 
@@ -1847,6 +1902,128 @@
       </div>
       <div class="modal-body">
         <img :src="lightboxFigureUrl" style="max-width:100%;max-height:70vh;border-radius:10px;" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Standard MCP Server Config & Tools Modal -->
+  <div class="modal-backdrop" x-show="showMcpModal" @click.self="showMcpModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>标准 MCP Server 接入与配置</h3>
+        <button class="link-btn" @click="showMcpModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="mcp-endpoint-box">
+          <div class="mcp-ep-row">
+            <span class="mcp-ep-label">Streamable HTTP</span>
+            <code x-text="mcpInfo.mcp_url"></code>
+            <button class="btn btn-soft btn-sm" @click="copyAiPrompt(mcpInfo.mcp_url, 'mcp_url')" x-text="aiCopyTag === 'mcp_url' ? '✓ 已复制' : '复制'"></button>
+          </div>
+          <div class="mcp-ep-row">
+            <span class="mcp-ep-label">Stdio 命令</span>
+            <code x-text="mcpInfo.stdio_command + ' ' + (mcpInfo.stdio_args || []).join(' ')"></code>
+            <button class="btn btn-soft btn-sm" @click="copyAiPrompt(mcpInfo.stdio_command + ' ' + (mcpInfo.stdio_args || []).join(' '), 'mcp_cmd')" x-text="aiCopyTag === 'mcp_cmd' ? '✓ 已复制' : '复制'"></button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);">遵循开放 MCP 协议（不绑定特定 CLI）。任意支持 MCP 的客户端（Claude Code / Codex / Gemini CLI / Cursor / Antigravity 等）均可直接接入。</div>
+        </div>
+
+        <div class="segmented-capsule" style="align-self:flex-start;">
+          <button class="seg-btn" :class="{ active: mcpSnippetTab === 'json_http' }" @click="mcpSnippetTab = 'json_http'">JSON (Streamable HTTP)</button>
+          <button class="seg-btn" :class="{ active: mcpSnippetTab === 'json_stdio' }" @click="mcpSnippetTab = 'json_stdio'">JSON (Stdio)</button>
+          <button class="seg-btn" :class="{ active: mcpSnippetTab === 'toml' }" @click="mcpSnippetTab = 'toml'">TOML (Codex / 通用)</button>
+        </div>
+
+        <div style="position:relative;">
+          <pre class="mcp-code-pre" x-text="mcpConfigSnippet()"></pre>
+          <button class="btn btn-mint btn-sm mcp-copy-float" @click="copyAiPrompt(mcpConfigSnippet(), 'mcp_snip')" x-text="aiCopyTag === 'mcp_snip' ? '✓ 已复制配置' : '复制配置片段'"></button>
+        </div>
+
+        <div class="meta-card-box">
+          <div class="form-grid">
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="mcpForm.enabled" />
+              <span>启用本地 HTTP MCP 端点 (<code>/mcp</code>)</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="mcpForm.require_auth" />
+              <span>要求 Bearer Token 鉴权</span>
+            </label>
+            <div class="form-field">
+              <label>首选固定端口（0 = 随机端口，重启动生效；建议如 18765）</label>
+              <input type="number" min="0" max="65535" x-model.number="mcpForm.fixed_port" placeholder="0 或 18765" />
+            </div>
+            <div class="form-field" x-show="mcpForm.require_auth">
+              <label>Bearer Token</label>
+              <div class="input-row">
+                <input type="text" readonly :value="mcpInfo.auth_token || '保存后自动生成'" />
+                <button class="btn btn-soft btn-sm" @click="regenerateMcpToken()">刷新 Token</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+            <button class="btn btn-indigo btn-sm" @click="saveMcpSettings()">保存 MCP 设置</button>
+          </div>
+        </div>
+
+        <div class="meta-card-box">
+          <div class="toolchain-header">
+            <span>已暴露标准 MCP 工具与资源</span>
+            <span class="role-chip" x-text="(mcpInfo.tools || []).length + ' 项工具'"></span>
+          </div>
+          <div class="mcp-tools-list">
+            <template x-for="t in (mcpInfo.tools || [])" :key="t.name">
+              <div class="mcp-tool-row">
+                <code x-text="t.name"></code>
+                <span x-text="t.description"></span>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-soft" @click="showMcpModal = false">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Terminal Shell & AI Agent Preset Modal -->
+  <div class="modal-backdrop" x-show="showTerminalPresetModal" @click.self="showTerminalPresetModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>内置终端 Shell 与 AI Agent 快捷启动预设</h3>
+        <button class="link-btn" @click="showTerminalPresetModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="form-field">
+          <label>默认底层 Shell（已自动注入 <code>REBUTTAL_SIDECAR_MCP_URL</code> 环境变量）</label>
+          <select x-model="terminalPresetForm.shell">
+            <option value="auto">自动选择（优先 pwsh，其次 Windows PowerShell）</option>
+            <option value="pwsh">PowerShell 7 (pwsh)</option>
+            <option value="powershell">Windows PowerShell</option>
+            <option value="cmd">Command Prompt (cmd.exe)</option>
+          </select>
+        </div>
+
+        <div class="meta-card-box">
+          <div class="toolchain-header">
+            <span>快捷启动命令预设（完全自定义，不限制具体 Agent）</span>
+            <button class="btn btn-soft btn-sm" @click="addTerminalPresetRow()">+ 添加预设</button>
+          </div>
+          <div class="numeral-list">
+            <template x-for="(p, idx) in terminalPresetForm.presets" :key="idx">
+              <div class="numeral-row">
+                <input type="text" style="width:140px;" x-model="p.label" placeholder="按钮名称（如 Claude）" />
+                <input type="text" style="flex:1;font-family:Consolas,monospace;" x-model="p.command" placeholder="终端执行命令（如 claude / codex / gemini）" />
+                <button class="mini-icon-btn" @click="removeTerminalPresetRow(idx)" title="删除预设">✕</button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-soft" @click="showTerminalPresetModal = false">取消</button>
+        <button class="btn btn-indigo" @click="saveTerminalSettings()">保存配置</button>
       </div>
     </div>
   </div>
