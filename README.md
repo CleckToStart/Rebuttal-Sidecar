@@ -1,37 +1,251 @@
+<div align="center">
+
+<img src="assets/icon.png" width="84" height="84" alt="Rebuttal Sidecar Logo" />
+
 # Rebuttal Sidecar
 
-轻量级本地 LaTeX 论文返修伴侣：提供只读历史基准提取（Git / `_archive`）、沙盒化 `latexdiff` 编译对比、审稿意见 TodoList 看板与可选自动编译。
+**面向学术论文返修与专利交底全生命周期的本地轻量级 AI 协同桌面工作台**
+
+[![Release](https://img.shields.io/badge/release-v1.1.0-4f46e5?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0ea5e9?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-10b981?style=flat-square)](#-mcp-%E4%B8%8E-ai-agent-%E5%8D%8F%E5%90%8C)
+[![Build](https://img.shields.io/badge/build-Nuitka%20%2B%20Inno%20Setup-f59e0b?style=flat-square)](build_nuitka.ps1)
+[![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
+
+[核心特性](#-核心特性) ·
+[快速开始](#-快速开始) ·
+[MCP 与 AI 协同](#-mcp-与-ai-agent-协同) ·
+[系统架构](#-系统架构) ·
+[命令行与打包](#-命令行参数与打包) ·
+[开源协议](#-开源协议)
+
+</div>
+
+---
+
+## 为什么选择 Rebuttal Sidecar？
+
+科研人员在顶会/期刊 Major Revision 与中国专利交底书撰写阶段，往往需要在本地编辑器、TeX 命令行、Word 批注、网盘历史版本与 AI 编程助手之间频繁切换。**Rebuttal Sidecar** 作为独立于编码工具的本地桌面伴侣（Sidecar），在不污染原始工程目录、不强制绑定特定 AI 客户端的前提下，提供开箱即用的可视化审阅、版本溯源与 AI 闭环能力。
+
+| 传统痛点 | Rebuttal Sidecar 解决方案 |
+| :--- | :--- |
+| `latexdiff` 与编译产物（`.aux` / `.log` / `diff.tex`）污染 Git 工作区 | 所有预处理、Diff 与 LaTeX 构建均隔离在 `%TEMP%/rebuttal_sidecar/` 沙盒中执行 |
+| 重命名目录或拆分 `.tex` 子文件后难以找回投稿时的 Git 基准 | 只读提取 Git Tag / 分支 / 提交与 `_archive`，自动跨目录重定位并展开多文件 `\input` 树 |
+| 专利交底书 Markdown ↔ Word 往返转换繁琐，代理红线与批注散落难追 | 一键导出规范 Word `.docx`，原生解析代理修订红线（Track Changes）与批注并闭环管理 |
+| 多件专利年费与 OA 期限易遗忘，普通轮询计时器在电脑休眠后漂移 | 本地持久化绝对 UTC 节点，结合 Win32 `WM_POWERBROADCAST` 休眠唤醒校准与原生 Toast |
+| 每次打开 IDE / CLI Agent 都重复拉起整套 Python 与文件监听器 | 原生支持 **Streamable HTTP** 与 **Stdio 代理复用** MCP Server，内置 ConPTY 终端一键拉起 |
+
+---
 
 ## 核心特性
 
-- **零工作区污染**：所有 `latexdiff` 与 LaTeX 编译产物全部隔离于 `%TEMP%/rebuttal_sidecar/`，不向稿件目录写入 `.aux`/`.log`/`diff.tex`。
-- **默认关闭自动编译**：启动或文件修改时默认仅提示“源码已变更”，不会后台抢占 CPU；可随时一键开启 800ms 防抖自动编译。
-- **可配置 LaTeX 编译器**：支持自定义 TeX `bin` 目录、Perl 路径、全局/单稿件编译引擎（`auto` / `xelatex` / `pdflatex` / `lualatex`）、构建配方（`auto` / `latexmk` / `bibtex` / `biber` / `engine_only`）及附加参数（如 `-shell-escape`），并内置工具链检测。
-- **独立审稿进度看板**：在各稿件目录维护 `.rebuttal_todo.json`，原子写入防并发损坏，支持一键导出 Markdown / LaTeX 点对点回复信。
+### 1. 论文返修工作台（Paper Rebuttal Workbench）
 
-## 开发环境初始化 (`.venv`)
+- **零污染沙盒编译**：自动展平嵌套 `\input` / `\include` 与注释清洗，支持全局缓存水合（Hydration），不向论文源码目录写入任何构建临时文件。
+- **多视图 PDF 实时审阅**：基于懒加载 **PDF.js** 提供 `Diff 对比`、`Clean 净版` 与 `双栏对照` 同步缩放/滚动浏览，支持导出差异 PDF 或 Clean PDF。
+- **跨结构 Git / 归档基准**：支持任意提交、Tag、分支或 `_archive` 本地目录作为对比基准，即使经历过目录重构或章节拆分仍可准确还原旧版。
+- **审稿意见闭环看板**：在稿件目录维护原子写入的 `.rebuttal_todo.json`，支持按审稿人与状态（`待处理` / `AI 已改待核` / `已确认`）筛选，一键导出 Markdown 或 LaTeX 点对点 Rebuttal 回复信（自定义保存路径）。
+- **附属文档与可配置工具链**：自动识别 `Title Page`、`Highlights`（含逐条字数红线校验）、`Cover Letter` 与 `Declaration`；默认关闭自动编译避免占用 CPU，内置并行 TeX 工具链检测与 MiKTeX / TeX Live 镜像引导。
+
+### 2. 专利管理工作台（Patent Lifecycle Workbench）
+
+- **Markdown ↔ Word 双向闭环**：在 `disclosure.md` 中结合 AI 高效撰写技术交底书，支持按自定义保存路径导出标准结构中文专利交底书 `.docx`；代理师返回的 `.docx` 修改稿自动解析保留新增/删除红线与批注上下文。
+- **透明版本快照与对称 Diff**：内置基于独立 Git 的无感本地快照引擎与里程碑标签（`v1-交底初稿`、`v2-代理返回` 等），提供对称卡片式 `基准版本 A (旧) ⇄ 目标版本 B (新)` 跨版本、跨格式（`.md` / `.docx`）比对与快捷一键对调。
+- **代理 / OA 模糊意见拆解闭环**：支持集中录入代理/审查员原始模糊表述，结构化拆解修改措施、反问确认点与回复草稿，一键生成专利代理沟通确认单（Markdown / Word）。
+- **附图、标号与表格工作台**：可视化管理 `figures/` 说明书附图、排序与正文引用状态监测；支持按交底书章节定位一键插入附图引用、101/102 等附图标记声明核查与一键收录，以及内置可编辑表格模板（现有技术对比、实验对比、模块功能表）并随交底书无缝导出为 Word 规范表格。
+- **CNIPA 生命周期与全局提醒管理**：支持发明（20 年）/ 实用新型（10 年）/ 外观设计（15 年）法定年费与 0% / 70% / 85% 费减推算、自定义 OA 截止节点、批量管理所有登记专利的提醒/静音开关，并支持 Windows 每日计划任务与可选 SMTP 邮件附加通知。
+
+### 3. MCP 与 AI Agent 协同
+
+Rebuttal Sidecar 实现并暴露了 **Agent-Agnostic（不绑定特定 CLI 客户端）** 的标准 MCP Server：
+
+- **双传输模式自动复用**：同时支持 Streamable HTTP（`/mcp`）与 Stdio（`RebuttalSidecar.exe --mcp`）；Stdio 模式会通过本地 `runtime.json` 自动发现并无感代理至正在运行的桌面端实例，仅在无桌面实例时以无冗余文件监听的轻量模式兜底启动。
+- **内置 ConPTY 终端抽屉（`Ctrl+\``）**：原生纯 Python Windows ConPTY 伪终端 + 按需懒加载 `xterm.js`，支持自定义 Shell（`pwsh` / `powershell` / `cmd`）与任意 CLI Agent 启动预设（如 `claude`、`codex`、`gemini` 等），自动注入 `REBUTTAL_SIDECAR_URL`、`REBUTTAL_SIDECAR_MCP_URL` 与当前活跃项目路径。
+
+### 4. 桌面交互体验与 Windows 系统加固
+
+- **简洁流畅的双栏交互**：左侧边栏统一集成「论文返修 / 专利管理」切换（展开态与收起态均可用）；全量覆盖 **12 处删除操作**的两级二次确认（项目级移除使用正中确认弹窗，附图/表格/标号/意见卡/终端等小项删除在点击处弹出纯图标 `✓` / `✕` 悬浮框并带悬停高亮）；关闭按钮支持询问「最小化窗口 / 直接退出」及偏好记忆。
+- **低功耗与内存回收（Idle Hibernation）**：PDF.js 仅在论文视图按需启用 Worker 并在渲染完成后及时销毁 AST，切离或最小化后自动释放 Canvas 显存与 `xterm.js` 前端实例；后端感知前端 SSE/可见性连接状态，闲置时自动释放文档/Git 缓存并执行内存回收；Watcher 回调前置过滤 `.aux`/`.log`/`.tmp`/`.git` 等无关变更风暴。
+- **Windows 进程树与系统稳定性**：
+  - **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)**：所有 TeX 编译、工具探测、ConPTY Shell 与派生 Agent 子进程均纳入全局 Job Object，软件异常退出或被结束时由内核自动清理整棵子进程树，彻底杜绝僵尸进程与文件句柄锁死。
+  - **管道防死锁与单实例唤醒**：`run_cmd()` 统一使用 `CREATE_NO_WINDOW` 与安全流排空避免 4KB 缓冲区挂起；通过命名互斥锁 `CreateMutexW` 实现单实例防双开，重复启动自动唤醒并前置已有窗口。
+  - **休眠校准与原生 Toast**：纯 `ctypes` 隐藏消息窗口监听 `WM_POWERBROADCAST`（`PBT_APMRESUMEAUTOMATIC`）与 `WM_TIMECHANGE`，唤醒瞬间重算下一绝对 UTC 节点；通过注册 `AppUserModelID` 发送 WinRT 原生 Toast 通知，并启用 `faulthandler` 与 `RegisterApplicationRestart` 记录异常现场。
+
+---
+
+## 快速开始
+
+### 方式一：Windows 安装包（推荐）
+
+前往 [GitHub Releases](https://github.com/CleckToStart/Rebuttal-Sidecar/releases) 下载最新安装包：
+
+- `RebuttalSidecar-Setup-1.1.0.exe`（基于 Nuitka `--standalone` + Inno Setup 打包，启动迅速，内置右键菜单「用 Rebuttal Sidecar 打开」与桌面图标选项，卸载自动清理注册信息）。
+
+安装后可直接点击侧边栏底部的 **「加载示例返修工程」** 或 **「加载示例专利工程」**，零配置体验全套功能。
+
+### 方式二：从源码运行（开发者模式）
+
+**环境要求**：Windows 10 / 11 (x64)，Python 3.10+（推荐 3.12），可选安装 MiKTeX / TeX Live 与 Git。
 
 ```powershell
+# 1. 克隆仓库
+git clone https://github.com/CleckToStart/Rebuttal-Sidecar.git
+cd "Rebuttal Sidecar"
+
+# 2. 创建虚拟环境并安装依赖
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
-```
 
-## 运行与测试
+# 3. 启动桌面应用（可选传入科研工程目录）
+.venv\Scripts\python.exe src\main.py "E:\path\to\your\paper_or_repo"
 
-```powershell
-# 启动桌面端（可选传入目标科研工程目录）
-.venv\Scripts\python.exe src\main.py "E:\path\to\your\paper_repo"
-
-# 仅启动本地 HTTP 服务（无桌面窗口，适合调试）
+# 或以无窗口本地 HTTP/SSE 服务启动
 .venv\Scripts\python.exe src\main.py --headless --port 8765
-
-# 运行自动化测试
-.venv\Scripts\python.exe -m pytest -v
 ```
 
-## 打包单文件 `.exe` (Nuitka)
+---
+
+## MCP 与 AI Agent 协同
+
+在桌面端点击顶栏 **「🔌 MCP」** 即可查看实时接入地址与可直接复制的客户端配置模板。任意支持 Stdio MCP 的 AI 客户端（如 Claude Code、Codex、Cursor、Gemini CLI、Antigravity 等）均可按以下方式接入：
+
+```json
+{
+  "mcpServers": {
+    "rebuttal-sidecar": {
+      "command": "C:\\Program Files\\RebuttalSidecar\\RebuttalSidecar.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+> [!TIP]
+> 当桌面端已在运行时，`--mcp` 会自动复用桌面端 HTTP `/mcp` 端点（避免重复启动文件监听与状态冲突）；软件未启动时，`--mcp` 会自动以轻量独立模式完成所有读写、快照与 Word/Diff 操作。
+
+<details>
+<summary>查看完整 16 个内置 MCP 工具列表</summary>
+
+| 工具名称 | 所属工作台 | 功能说明 |
+| :--- | :---: | :--- |
+| `get_sidecar_status` | 全局 | 获取当前工作区、活跃稿件、活跃专利目录、编译与提醒状态 |
+| `list_projects` | 全局 | 列出历史论文工作区与专利项目库（含置顶、阶段与提醒状态） |
+| `open_project` | 全局 | 打开、新建或切换当前活跃论文工作区或专利项目 |
+| `list_paper_manuscripts` | 论文 | 列出当前工程内所有稿件、附属文档及可用 Git/`_archive` 基线 |
+| `list_review_todos` | 论文 | 读取审稿意见看板列表，支持按审稿人与处理状态筛选 |
+| `upsert_review_todo` | 论文 | 新增或更新 `.rebuttal_todo.json` 审稿意见条目与回复草稿 |
+| `delete_review_todo` | 论文 | 删除指定 ID 的审稿意见条目 |
+| `export_rebuttal_letter` | 论文 | 按审稿人汇总导出 Markdown 或 LaTeX 格式 Rebuttal 回复信 |
+| `trigger_latex_compile` | 论文 | 触发指定稿件的沙盒 `latexdiff` 与 PDF 编译 |
+| `get_patent_overview` | 专利 | 获取专利元数据、文档清单、附图标号核查、快照与年费预警 |
+| `read_patent_document` | 专利 | 读取 Working Tree 或历史快照中的 `.md`/`.docx` 内容与修订批注 |
+| `save_patent_markdown` | 专利 | 安全写入或局部更新交底书 `disclosure.md` 并刷新前端状态 |
+| `diff_patent_documents` | 专利 | 执行跨版本、跨格式（Markdown ↔ Word）段落级差异比对 |
+| `patent_feedback_manage` | 专利 | 录入代理/审查模糊原文、拆解维护结构化意见卡与导出确认单 |
+| `patent_check_numerals` | 专利 | 核查附图标记在交底书正文与导出稿中的一致性与遗漏标号 |
+| `patent_snapshot_and_export` | 专利 | 列举快照、保存带里程碑标签的版本快照或导出规范 Word 交底书 |
+
+</details>
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    subgraph UI["桌面与前端层 (PyWebView2 + Alpine.js)"]
+        WB["双工作台 UI<br/>(论文返修 / 专利管理)"]
+        PDF["PDF.js Worker<br/>(按需懒加载 / 闲置销毁)"]
+        TERM_UI["xterm.js 抽屉<br/>(动态脚本注入 / 闲置释放)"]
+    end
+
+    subgraph Core["本地守护核心 (src/server.py)"]
+        HTTP["Bottle ThreadingWSGI + SSE Broker"]
+        LIFE["Idle Hibernation<br/>(SSE & 可见性感知内存回收)"]
+        DIFF_POOL["Diff Worker Pool<br/>(独立线程解析与对比)"]
+        MCP["MCP Server<br/>(/mcp HTTP & --mcp Stdio 代理)"]
+        PTY["ConPTY Manager<br/>(Pure Python Win32 伪终端)"]
+    end
+
+    subgraph Engine["本地引擎与 Windows 加固"]
+        TEX["沙盒 LaTeX 引擎<br/>(diff_engine / watcher 预过滤)"]
+        PAT["专利引擎<br/>(docx_engine / patent_vcs)"]
+        WIN32["Win32 系统层<br/>(Job Object / Mutex / WM_POWERBROADCAST / Toast)"]
+    end
+
+    UI <-->|"HTTP / SSE"| HTTP
+    PDF <-->|"PDF 流"| HTTP
+    TERM_UI <-->|"ConPTY Stream"| PTY
+    HTTP --> LIFE
+    HTTP --> DIFF_POOL
+    HTTP --> MCP
+    DIFF_POOL --> TEX
+    DIFF_POOL --> PAT
+    TEX --> WIN32
+    PTY --> WIN32
+```
+
+---
+
+## 命令行参数与打包
+
+### 命令行参数（`src/main.py`）
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `workspace` | 可选位置参数，启动时直接打开指定的论文工程目录 |
+| `--headless` | 仅启动本地 HTTP/SSE 与调度服务，不创建桌面窗口 |
+| `--port <N>` | 指定监听端口（默认 `0` 自动分配空闲端口） |
+| `--mcp` | 以标准 MCP Stdio JSON-RPC 模式运行（自动代理至桌面端） |
+| `--standalone` | 配合 `--mcp` 使用，强制以独立模式运行而不代理至桌面端 |
+| `--connect-url <URL>` | 配合 `--mcp` 使用，显式指定目标 HTTP `/mcp` 端点 |
+| `--check-reminders` | 执行一次多专利到期检查并触发桌面/邮件通知后退出（供 Windows 计划任务调用） |
+| `--allow-multi` | 跳过单实例互斥检查，允许同时打开多个桌面窗口 |
+
+### 目录结构
+
+```text
+Rebuttal Sidecar/
+├── src/                        # 核心后端源码
+│   ├── main.py                 # 桌面入口、单实例 Mutex、Win32 电源监控、崩溃日志捕获
+│   ├── server.py               # Bottle HTTP/SSE 服务、Idle Hibernation 与 API 路由
+│   ├── mcp_server.py           # 标准 MCP Server（Streamable HTTP & Stdio 代理）
+│   ├── diff_engine.py          # 沙盒化 LaTeX 展平、latexdiff 与并发编译调度
+│   ├── docx_engine.py          # Markdown ↔ Word (.docx) 转换与修订红线/批注解析
+│   ├── patent_manager.py       # 专利项目扫描、章节插入、附图/表格/标号一致性核查
+│   ├── patent_timeline.py      # CNIPA 年费推算、绝对 UTC 电源感知调度与 WinRT Toast
+│   ├── patent_vcs.py           # 无感本地专利 Git 快照与二进制历史读取
+│   ├── watcher.py              # Watchdog 文件监听器（前置扩展名丢弃与防抖）
+│   ├── scanner.py              # 论文仓库扫描与跨重构/拆分 Git 基线追踪
+│   ├── terminal_manager.py     # 纯 Python Windows ConPTY 伪终端与预设管理
+│   ├── proc_utils.py           # Windows Job Object 子进程树管理与安全子进程封装
+│   └── ...
+├── web/                        # 零构建前端资源（Alpine.js + 原生 CSS + 懒加载 PDF.js / xterm.js）
+├── installer/                  # Inno Setup 6 安装包脚本（含 AppUserModelID 与右键菜单）
+├── tests/                      # Pytest 端到端集成测试与系统加固测试
+├── build_nuitka.ps1            # Nuitka --standalone / --onefile 与安装包一键构建脚本
+└── pyproject.toml              # 项目元数据与依赖定义
+```
+
+### 运行测试与本地打包
 
 ```powershell
+# 运行全量自动化测试（覆盖编译沙盒、DOCX、MCP、终端、专利全流程与系统加固）
+.venv\Scripts\python.exe -m pytest -v
+
+# 安装 Nuitka 构建依赖
 .venv\Scripts\python.exe -m pip install -e ".[build]"
-.\build_nuitka.ps1
+
+# 编译快速启动版（--standalone DLL 目录模式，输出至 dist\RebuttalSidecar\）
+powershell -ExecutionPolicy Bypass -File .\build_nuitka.ps1
+
+# 编译并生成 Windows 安装包（需安装 Inno Setup 6，输出 dist\RebuttalSidecar-Setup-1.1.0.exe）
+powershell -ExecutionPolicy Bypass -File .\build_nuitka.ps1 -Installer
 ```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
