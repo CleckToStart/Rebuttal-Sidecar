@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 from typing import Callable
@@ -11,6 +12,22 @@ from watchdog.observers import Observer
 
 SOURCE_SUFFIXES = {".tex", ".bib", ".cls", ".sty", ".bst"}
 TODO_FILENAME = ".rebuttal_todo.json"
+IGNORED_DIR_PARTS = {".git", "__pycache__", "_sidecar_cache", "node_modules", ".venv"}
+
+
+def _fast_should_drop_manuscript(raw_path: str) -> bool:
+    """Drop non-source / temp / ignored-directory events before Path.resolve()."""
+    if not raw_path or raw_path.endswith(".tmp"):
+        return True
+    norm = raw_path.replace("\\", "/")
+    parts = norm.split("/")
+    if any(p in IGNORED_DIR_PARTS for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name == TODO_FILENAME:
+        return False
+    _, ext = os.path.splitext(name)
+    return ext.lower() not in SOURCE_SUFFIXES
 
 
 class _Handler(FileSystemEventHandler):
@@ -18,16 +35,17 @@ class _Handler(FileSystemEventHandler):
         self._owner = owner
 
     def on_modified(self, event: FileSystemEvent) -> None:
-        if not event.is_directory:
+        if not event.is_directory and not _fast_should_drop_manuscript(event.src_path):
             self._owner.handle_path(Path(event.src_path))
 
     def on_created(self, event: FileSystemEvent) -> None:
-        if not event.is_directory:
+        if not event.is_directory and not _fast_should_drop_manuscript(event.src_path):
             self._owner.handle_path(Path(event.src_path))
 
     def on_moved(self, event: FileSystemEvent) -> None:
-        if not event.is_directory and getattr(event, "dest_path", None):
-            self._owner.handle_path(Path(event.dest_path))
+        dest = getattr(event, "dest_path", None)
+        if not event.is_directory and dest and not _fast_should_drop_manuscript(dest):
+            self._owner.handle_path(Path(dest))
 
 
 class ManuscriptWatcher:
@@ -160,8 +178,9 @@ class ManuscriptWatcher:
             return
 
         with self._lock:
+            dirty_delay = min(0.5, max(0.25, debounce_sec * 0.65))
             self._cancel_timer(self._dirty_timer)
-            self._dirty_timer = threading.Timer(0.25, self._on_source_dirty, args=(active, path.name))
+            self._dirty_timer = threading.Timer(dirty_delay, self._on_source_dirty, args=(active, path.name))
             self._dirty_timer.daemon = True
             self._dirty_timer.start()
 
@@ -176,21 +195,39 @@ PATENT_WATCH_SUFFIXES = {".md", ".docx", ".png", ".jpg", ".jpeg", ".svg", ".webp
 PATENT_DATA_FILES = {".patent_meta.json", ".patent_feedback.json"}
 
 
+def _fast_should_drop_patent(raw_path: str) -> bool:
+    """Drop Word lock files, temp files, and non-patent suffixes before Path.resolve()."""
+    if not raw_path:
+        return True
+    norm = raw_path.replace("\\", "/")
+    parts = norm.split("/")
+    if any(p in IGNORED_DIR_PARTS for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name.startswith("~$") or name.endswith(".tmp"):
+        return True
+    if name in PATENT_DATA_FILES:
+        return False
+    _, ext = os.path.splitext(name)
+    return ext.lower() not in PATENT_WATCH_SUFFIXES
+
+
 class _PatentHandler(FileSystemEventHandler):
     def __init__(self, owner: "PatentWatcher") -> None:
         self._owner = owner
 
     def on_modified(self, event: FileSystemEvent) -> None:
-        if not event.is_directory:
+        if not event.is_directory and not _fast_should_drop_patent(event.src_path):
             self._owner.handle_path(Path(event.src_path))
 
     def on_created(self, event: FileSystemEvent) -> None:
-        if not event.is_directory:
+        if not event.is_directory and not _fast_should_drop_patent(event.src_path):
             self._owner.handle_path(Path(event.src_path))
 
     def on_moved(self, event: FileSystemEvent) -> None:
-        if not event.is_directory and getattr(event, "dest_path", None):
-            self._owner.handle_path(Path(event.dest_path))
+        dest = getattr(event, "dest_path", None)
+        if not event.is_directory and dest and not _fast_should_drop_patent(dest):
+            self._owner.handle_path(Path(dest))
 
 
 class PatentWatcher:
@@ -258,7 +295,7 @@ class PatentWatcher:
             with self._lock:
                 if self._data_timer:
                     self._data_timer.cancel()
-                self._data_timer = threading.Timer(0.25, self._on_data_changed, args=(path.name,))
+                self._data_timer = threading.Timer(0.35, self._on_data_changed, args=(path.name,))
                 self._data_timer.daemon = True
                 self._data_timer.start()
             return
@@ -267,6 +304,6 @@ class PatentWatcher:
             with self._lock:
                 if self._file_timer:
                     self._file_timer.cancel()
-                self._file_timer = threading.Timer(0.3, self._on_file_changed, args=(path.name,))
+                self._file_timer = threading.Timer(0.6, self._on_file_changed, args=(path.name,))
                 self._file_timer.daemon = True
                 self._file_timer.start()

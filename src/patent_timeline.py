@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import calendar
+import json
 import os
 import smtplib
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from typing import Callable
+from xml.sax.saxutils import escape as xml_escape
 
 from config import AppConfig
 from proc_utils import run_cmd
+
+APP_USER_MODEL_ID = "CleckToStart.RebuttalSidecar.Desktop"
+_TIMECHANGE_LOCK = threading.Lock()
 
 PATENT_STAGES = (
     ("drafting", "交底撰写"),
@@ -328,8 +334,8 @@ def set_windows_reminder_task(enabled: bool, daily_time: str = "09:30") -> dict:
     return {"enabled": True, "supported": True, "daily_time": clean_time, "message": f"已注册每日 {clean_time} 专利缴费提醒任务"}
 
 
-def send_windows_balloon(title: str, body: str) -> bool:
-    """Display a lightweight native Windows system tray balloon notification without external deps."""
+def _send_notify_icon_balloon(title: str, body: str) -> bool:
+    """Fallback WinForms system tray balloon notification when WinRT Toast is unavailable."""
     if os.name != "nt":
         return False
     try:
@@ -341,7 +347,7 @@ def send_windows_balloon(title: str, body: str) -> bool:
 
         clr.AddReference("System.Windows.Forms")
         clr.AddReference("System.Drawing")
-        import time
+        import time as _time
         import System.Windows.Forms as WinForms
         from System.Drawing import SystemIcons
 
@@ -352,12 +358,61 @@ def send_windows_balloon(title: str, body: str) -> bool:
         notify.Visible = True
         notify.ShowBalloonTip(6000)
         WinForms.Application.DoEvents()
-        time.sleep(0.3)
+        _time.sleep(0.3)
         notify.Visible = False
         notify.Dispose()
         return True
     except Exception:
         return False
+
+
+def send_windows_toast(title: str, body: str, icon_path: Path | None = None) -> bool:
+    """Display native Windows 10/11 Toast notification bound to AppUserModelID, non-blocking."""
+    if os.name != "nt":
+        return False
+
+    app_id = APP_USER_MODEL_ID
+    safe_title = xml_escape(title[:80])
+    safe_body = xml_escape(body[:280])
+    logo_xml = ""
+    if icon_path is not None and icon_path.is_file():
+        logo_uri = xml_escape(icon_path.resolve().as_uri())
+        logo_xml = f'<image placement="appLogoOverride" src="{logo_uri}"/>'
+
+    toast_xml = (
+        f'<toast><visual><binding template="ToastGeneric">'
+        f"{logo_xml}"
+        f"<text>{safe_title}</text>"
+        f"<text>{safe_body}</text>"
+        f"</binding></visual></toast>"
+    )
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$xmlDoc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::New(); "
+        "$xmlDoc.LoadXml($env:RS_TOAST_XML); "
+        "$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::New($xmlDoc); "
+        "$notifier = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::CreateToastNotifier($env:RS_TOAST_APPID); "
+        "$notifier.Show($toast)"
+    )
+    env = dict(os.environ)
+    env["RS_TOAST_APPID"] = app_id
+    env["RS_TOAST_XML"] = toast_xml
+    try:
+        res = run_cmd(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+            timeout=6,
+            env=env,
+        )
+        if res.returncode == 0:
+            return True
+    except Exception:
+        pass
+    return _send_notify_icon_balloon(title, body)
+
+
+def send_windows_balloon(title: str, body: str, icon_path: Path | None = None) -> bool:
+    """Backward-compatible wrapper routing desktop reminders through WinRT Toast first."""
+    return send_windows_toast(title, body, icon_path=icon_path)
 
 
 def send_smtp_reminder(smtp_cfg: dict, subject: str, body: str) -> None:
@@ -409,7 +464,7 @@ def run_reminder_check(config: AppConfig, force: bool = False, today: date | Non
         summary_body = "当前所有已登记专利均无即将到期的年费或截止节点（测试通知）。"
         title = "Rebuttal Sidecar · 专利提醒服务测试"
 
-    balloon_ok = send_windows_balloon(title, summary_body)
+    balloon_ok = send_windows_toast(title, summary_body)
     email_ok = False
     smtp_cfg = config.reminders.get("smtp") or {}
     if smtp_cfg.get("enabled") and (pending or force):
@@ -419,13 +474,16 @@ def run_reminder_check(config: AppConfig, force: bool = False, today: date | Non
         except Exception:
             email_ok = False
 
+    update_payload: dict = {"last_check_date": today_iso}
     if pending:
         for a in pending:
             last_notified[a["key"]] = today_iso
         # Keep only today's / recent entries to avoid unbounded config growth.
         cutoff = (ref_today - timedelta(days=30)).isoformat()
         cleaned = {k: v for k, v in last_notified.items() if v >= cutoff}
-        config.update_reminders({"last_notified": cleaned})
+        update_payload["last_notified"] = cleaned
+    if not force or pending:
+        config.update_reminders(update_payload)
 
     return {
         "checked": len(alerts),
@@ -434,3 +492,120 @@ def run_reminder_check(config: AppConfig, force: bool = False, today: date | Non
         "email_sent": email_ok,
         "alerts": pending,
     }
+
+
+def compute_next_reminder_utc(config: AppConfig, now_utc: datetime | None = None) -> datetime:
+    """Compute the next absolute UTC timestamp for daily reminder execution."""
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    ref_local = ref_utc.astimezone()
+
+    clean_time = str(config.reminders.get("daily_time") or "09:30").strip()
+    hh, mm = 9, 30
+    if len(clean_time) == 5 and clean_time[2] == ":":
+        try:
+            hh = max(0, min(23, int(clean_time[:2])))
+            mm = max(0, min(59, int(clean_time[3:])))
+        except ValueError:
+            hh, mm = 9, 30
+
+    target_local = ref_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    already_checked_today = str(config.reminders.get("last_check_date") or "") == ref_local.date().isoformat()
+    if target_local <= ref_local or already_checked_today:
+        target_local = target_local + timedelta(days=1)
+    return target_local.astimezone(timezone.utc)
+
+
+class PowerAwareReminderScheduler:
+    """Event-driven reminder scheduler anchored to absolute UTC target timestamps."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        on_alerts_fired: Callable[[dict], None] | None = None,
+    ) -> None:
+        self._config = config
+        self._on_alerts_fired = on_alerts_fired
+        self._lock = threading.Lock()
+        self._wake_event = threading.Event()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        saved_iso = str(config.reminders.get("next_target_utc") or "").strip()
+        parsed_target: datetime | None = None
+        if saved_iso:
+            try:
+                parsed_target = datetime.fromisoformat(saved_iso)
+                if parsed_target.tzinfo is None:
+                    parsed_target = parsed_target.replace(tzinfo=timezone.utc)
+            except ValueError:
+                parsed_target = None
+        self.next_target_utc: datetime = parsed_target or compute_next_reminder_utc(config)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="power-aware-reminder",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                target = self.next_target_utc
+            now_utc = datetime.now(timezone.utc)
+            wait_sec = max(0.0, (target - now_utc).total_seconds())
+            # Re-arm cleanly on wake/timechange signals rather than polling with sleep loops.
+            self._wake_event.wait(timeout=wait_sec)
+            self._wake_event.clear()
+            if self._stop_event.is_set():
+                break
+            self.recalibrate(reason="timer")
+
+    def recalibrate(self, reason: str = "manual", now_utc: datetime | None = None) -> dict:
+        """Evaluate whether a target UTC deadline elapsed (e.g., after sleep/wake) and re-arm next target."""
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        if ref_utc.tzinfo is None:
+            ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+        ref_local = ref_utc.astimezone()
+        local_today = ref_local.date()
+
+        summary = {"checked": 0, "notified": 0, "balloon_sent": False, "email_sent": False, "reason": reason}
+        with self._lock:
+            clean_time = str(self._config.reminders.get("daily_time") or "09:30").strip()
+            hh, mm = 9, 30
+            if len(clean_time) == 5 and clean_time[2] == ":":
+                try:
+                    hh = max(0, min(23, int(clean_time[:2])))
+                    mm = max(0, min(59, int(clean_time[3:])))
+                except ValueError:
+                    hh, mm = 9, 30
+            today_slot_local = ref_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            already_checked_today = str(self._config.reminders.get("last_check_date") or "") == local_today.isoformat()
+            past_due = ref_utc >= self.next_target_utc or (ref_local >= today_slot_local and not already_checked_today)
+
+            if past_due and not already_checked_today:
+                summary = {**run_reminder_check(self._config, force=False, today=local_today), "reason": reason}
+
+            self.next_target_utc = compute_next_reminder_utc(self._config, now_utc=ref_utc)
+            self._config.update_reminders({"next_target_utc": self.next_target_utc.isoformat()})
+
+        if summary.get("notified", 0) > 0 and self._on_alerts_fired is not None:
+            try:
+                self._on_alerts_fired(summary)
+            except Exception:
+                pass
+        self._wake_event.set()
+        return summary

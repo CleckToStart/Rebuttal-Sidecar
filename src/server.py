@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hmac
 import json
 import mimetypes
@@ -11,7 +12,9 @@ import secrets
 import socketserver
 import subprocess
 import threading
+import time
 import wsgiref.simple_server
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -40,10 +43,18 @@ from patent_timeline import (
 )
 from patent_vcs import (
     create_snapshot,
+    invalidate_patent_vcs_cache,
     list_snapshots,
 )
 from proc_utils import check_toolchain, scan_local_tex_installations
-from scanner import WorkspacePaths, list_baselines, resolve_workspace, scan_workspace, verify_git_baseline_ref
+from scanner import (
+    WorkspacePaths,
+    clear_git_caches,
+    list_baselines,
+    resolve_workspace,
+    scan_workspace,
+    verify_git_baseline_ref,
+)
 from terminal_manager import TerminalManager
 from tex_installer import CTAN_MIRRORS, TexInstallerManager
 from todo_manager import TodoManager
@@ -74,20 +85,37 @@ class QuietWSGIHandler(wsgiref.simple_server.WSGIRequestHandler):
 class SSEBroker:
     """Thread-safe Server-Sent Events pub/sub broker."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_count_change: Callable[[int], None] | None = None) -> None:
         self._lock = threading.Lock()
         self._clients: list[queue.Queue] = []
+        self._on_count_change = on_count_change
+
+    def client_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=100)
         with self._lock:
             self._clients.append(q)
+            count = len(self._clients)
+        if self._on_count_change:
+            try:
+                self._on_count_change(count)
+            except Exception:
+                pass
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
             if q in self._clients:
                 self._clients.remove(q)
+            count = len(self._clients)
+        if self._on_count_change:
+            try:
+                self._on_count_change(count)
+            except Exception:
+                pass
 
     def publish(self, event: str, data: dict) -> None:
         payload = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -130,16 +158,26 @@ class SidecarApp:
         web_dir: Path | None = None,
         initial_workspace: str = "",
         folder_dialog_fn: Callable[[], str | None] | None = None,
+        enable_watchers: bool = True,
     ) -> None:
         self.config = config or AppConfig()
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
         self.folder_dialog_fn = folder_dialog_fn
         self.file_dialog_fn: Callable[[], str | None] | None = None
         self.save_dialog_fn: Callable[..., str | None] | None = None
+        self.focus_window_fn: Callable[[], None] | None = None
+        self._enable_watchers = bool(enable_watchers)
 
-        self.broker = SSEBroker()
+        self._idle_lock = threading.Lock()
+        self._ui_visible: bool = True
+        self._idle_hibernated: bool = False
+        self._idle_timer: threading.Timer | None = None
+        self._last_activity_ts: float = time.monotonic()
+
+        self.broker = SSEBroker(on_count_change=self._on_sse_client_count_changed)
         self.todo_mgr = TodoManager()
         self.patent_mgr = PatentManager()
+        self._diff_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="diff-worker")
         self.coordinator = CompileCoordinator(on_event=self._on_compile_event)
         self.tex_installer = TexInstallerManager(
             on_event=self._on_compile_event,
@@ -186,6 +224,46 @@ class SidecarApp:
                 self.open_patent(self.config.last_patent, emit_event=False)
             except OSError:
                 pass
+
+    def _on_sse_client_count_changed(self, count: int) -> None:
+        if count > 0:
+            self.wake_from_idle()
+        elif count == 0:
+            self._schedule_idle_hibernation(delay_sec=15.0)
+
+    def _schedule_idle_hibernation(self, delay_sec: float = 15.0) -> None:
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            t = threading.Timer(max(0.5, float(delay_sec)), self.enter_idle_hibernation)
+            t.daemon = True
+            t.start()
+            self._idle_timer = t
+
+    def enter_idle_hibernation(self) -> dict:
+        """Release parsed AST/VCS/Git caches when no active frontend page needs them."""
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
+            self._idle_hibernated = True
+        self.patent_mgr.clear_caches()
+        invalidate_patent_vcs_cache()
+        clear_git_caches()
+        gc.collect()
+        return {
+            "hibernated": True,
+            "sse_clients": self.broker.client_count(),
+            "visible": self._ui_visible,
+        }
+
+    def wake_from_idle(self) -> None:
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
+            self._last_activity_ts = time.monotonic()
+            self._idle_hibernated = False
 
     def _empty_workspace_info(self) -> dict:
         return {
@@ -295,7 +373,8 @@ class SidecarApp:
             patent_type=str(meta.get("patent_type") or "invention"),
             stage=str(meta.get("stage") or "drafting"),
         )
-        self.patent_watcher.configure(Path(pdir))
+        if self._enable_watchers:
+            self.patent_watcher.configure(Path(pdir))
         full = self.get_patent_state_payload()
         if emit_event:
             self.broker.publish("PATENT_UPDATED", full)
@@ -333,12 +412,13 @@ class SidecarApp:
             custom_name=custom_name,
         )
         compiler = self.config.compiler
-        self.watcher.configure(
-            manuscripts_dir=ws.manuscripts_dir,
-            active_manuscript=active,
-            auto_compile=compiler["auto_compile"],
-            debounce_ms=compiler["debounce_ms"],
-        )
+        if self._enable_watchers:
+            self.watcher.configure(
+                manuscripts_dir=ws.manuscripts_dir,
+                active_manuscript=active,
+                auto_compile=compiler["auto_compile"],
+                debounce_ms=compiler["debounce_ms"],
+            )
 
         payload = self.get_workspace_payload()
         if emit_event:
@@ -499,7 +579,8 @@ class SidecarApp:
                 root_path = self.workspace_info.get("project_root", "")
             if root_path:
                 self.config.set_last_manuscript(root_path, name)
-            self.watcher.set_active_manuscript(name)
+            if self._enable_watchers:
+                self.watcher.set_active_manuscript(name)
             return _json_response(self.todo_mgr.load(mdir))
 
         @app.post("/api/todos")
@@ -620,10 +701,11 @@ class SidecarApp:
             body = request.json or {}
             patch = body.get("compiler", body)
             updated = self.config.update_compiler(patch)
-            self.watcher.update_options(
-                auto_compile=updated["auto_compile"],
-                debounce_ms=updated["debounce_ms"],
-            )
+            if self._enable_watchers:
+                self.watcher.update_options(
+                    auto_compile=updated["auto_compile"],
+                    debounce_ms=updated["debounce_ms"],
+                )
             payload = {"compiler": updated}
             self.broker.publish("SETTINGS_UPDATED", payload)
             return _json_response(payload)
@@ -850,7 +932,8 @@ class SidecarApp:
             with self._state_lock:
                 if self.active_patent_dir and Path(self.active_patent_dir).resolve() == Path(path_str).resolve():
                     self.active_patent_dir = ""
-                    self.patent_watcher.configure(None)
+                    if self._enable_watchers:
+                        self.patent_watcher.configure(None)
             return _json_response({"patent_history": history, "alerts": collect_all_patent_alerts(self.config)})
 
         @app.put("/api/patents/meta")
@@ -951,15 +1034,26 @@ class SidecarApp:
 
         @app.get("/api/patents/diff")
         def get_patent_diff():
+            self.wake_from_idle()
             left_rel = _qstr("left_rel", "disclosure.md")
             left_rev = _qstr("left_rev")
             right_rel = _qstr("right_rel", "disclosure.md")
             right_rev = _qstr("right_rev")
             try:
                 pdir = self._active_patent_path()
-                return _json_response(self.patent_mgr.diff_documents(pdir, left_rel, left_rev, right_rel, right_rev))
+                fut = self._diff_pool.submit(
+                    self.patent_mgr.diff_documents,
+                    pdir,
+                    left_rel,
+                    left_rev,
+                    right_rel,
+                    right_rev,
+                )
+                return _json_response(fut.result(timeout=30))
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response({"error": str(exc)}, status=400)
+            except TimeoutError:
+                return _json_response({"error": "文档对比超时，请缩小对比文件体积后重试"}, status=504)
 
         @app.get("/api/patents/snapshots")
         def get_patent_snapshots():
@@ -1274,6 +1368,63 @@ class SidecarApp:
                     return _json_response({"error": str(exc)}, status=400)
             res = run_reminder_check(self.config, force=True)
             return _json_response(res)
+
+        # ---------------- Lifecycle & Window Control Routes ----------------
+
+        @app.get("/api/lifecycle/status")
+        def get_lifecycle_status():
+            with self._idle_lock:
+                hib = self._idle_hibernated
+                vis = self._ui_visible
+            return _json_response(
+                {
+                    "hibernated": hib,
+                    "sse_clients": self.broker.client_count(),
+                    "visible": vis,
+                    "watchers_enabled": self._enable_watchers,
+                }
+            )
+
+        @app.post("/api/lifecycle/visibility")
+        def post_lifecycle_visibility():
+            body = request.json or {}
+            visible = bool(body.get("visible", True))
+            with self._idle_lock:
+                self._ui_visible = visible
+            if visible:
+                self.wake_from_idle()
+            else:
+                self._schedule_idle_hibernation(delay_sec=30.0)
+            with self._idle_lock:
+                hib = self._idle_hibernated
+            return _json_response(
+                {
+                    "hibernated": hib,
+                    "sse_clients": self.broker.client_count(),
+                    "visible": visible,
+                }
+            )
+
+        @app.post("/api/window/focus")
+        def post_window_focus():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            ws_arg = str(body.get("workspace") or "").strip()
+            self.wake_from_idle()
+            if ws_arg and Path(ws_arg).is_dir():
+                try:
+                    self.open_workspace(ws_arg)
+                except OSError:
+                    pass
+            focused = False
+            if callable(self.focus_window_fn):
+                try:
+                    self.focus_window_fn()
+                    focused = True
+                except Exception:
+                    focused = False
+            return _json_response({"ok": True, "focused": focused})
 
         # ---------------- MCP Server Routes ----------------
 
@@ -1607,11 +1758,16 @@ class SidecarApp:
         return self.port
 
     def stop(self) -> None:
+        with self._idle_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
         self.terminal_mgr.close_all()
         clear_runtime_info(default_runtime_path(self.config.path), pid=os.getpid())
         self.watcher.stop()
         self.patent_watcher.stop()
         self.coordinator.stop()
+        self._diff_pool.shutdown(wait=False, cancel_futures=True)
         if self._httpd is not None:
             self._httpd.shutdown()
             self._httpd.server_close()

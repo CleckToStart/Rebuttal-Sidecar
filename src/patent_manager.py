@@ -117,6 +117,11 @@ class PatentManager:
             ts = self._self_writes.get(resolved)
         return ts is not None and (time.monotonic() - ts) < window_sec
 
+    def clear_caches(self) -> None:
+        """Drop parsed numeral caches when entering low-power idle mode."""
+        with self._lock:
+            self._numeral_cache.clear()
+
     def _write_json_atomic(self, target: Path, payload: dict) -> None:
         resolved = target.resolve()
         resolved.parent.mkdir(parents=True, exist_ok=True)

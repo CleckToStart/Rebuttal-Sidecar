@@ -16,6 +16,13 @@ _BASELINES_CACHE: dict[tuple, dict] = {}
 _MAX_CACHE_ENTRIES = 64
 
 
+def clear_git_caches() -> None:
+    """Release cached Git log and baseline lookup trees during idle hibernation."""
+    with _GIT_CACHE_LOCK:
+        _HISTORY_CACHE.clear()
+        _BASELINES_CACHE.clear()
+
+
 def git_repo_stamp(git_root: Path) -> tuple:
     """Compute a fast, subprocess-free repository state stamp (<0.05 ms)."""
     git_entry = git_root / ".git"

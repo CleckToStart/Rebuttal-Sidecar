@@ -12,7 +12,7 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
-from proc_utils import CREATE_NO_WINDOW, build_tex_env, scan_local_tex_installations, which_tool
+from proc_utils import CREATE_NO_WINDOW, assign_handle_to_job, build_tex_env, scan_local_tex_installations, which_tool
 
 CTAN_MIRRORS = {
     "tuna": {
@@ -157,20 +157,37 @@ class TexInstallerManager:
             "creationflags": CREATE_NO_WINDOW if os.name == "nt" else 0,
         }
         proc = subprocess.Popen(cmd, **kwargs)
+        if os.name == "nt":
+            assign_handle_to_job(int(getattr(proc, "_handle", 0) or 0))
         with self._lock:
             self._active_proc = proc
 
-        if proc.stdout is not None:
-            for raw in proc.stdout:
-                if self._cancel_flag.is_set():
-                    proc.terminate()
-                    break
-                text = raw.strip()
-                if text:
-                    self._append_log(text)
-        rc = proc.wait()
-        with self._lock:
-            self._active_proc = None
+        try:
+            if proc.stdout is not None:
+                for raw in proc.stdout:
+                    if self._cancel_flag.is_set():
+                        proc.terminate()
+                        break
+                    text = raw.strip()
+                    if text:
+                        self._append_log(text)
+            if self._cancel_flag.is_set():
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                rc = proc.returncode if proc.returncode is not None else -1
+            else:
+                rc = proc.wait()
+        finally:
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            with self._lock:
+                self._active_proc = None
         return rc
 
     def _run_worker(self, action: str, options: dict, compiler_settings: dict) -> None:

@@ -1,0 +1,143 @@
+"""Regression and smoke tests for process Job Objects, watcher throttling, MCP isolation, idle hibernation, and UTC reminder scheduling."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from config import AppConfig
+from patent_timeline import (
+    APP_USER_MODEL_ID,
+    PowerAwareReminderScheduler,
+    compute_next_reminder_utc,
+)
+from proc_utils import _get_global_job_handle, run_cmd
+from server import SidecarApp
+from watcher import _fast_should_drop_manuscript, _fast_should_drop_patent
+
+
+def test_job_object_and_safe_run_cmd() -> None:
+    if os.name == "nt":
+        job = _get_global_job_handle()
+        assert job is not None and job > 0
+    res = run_cmd([sys.executable, "-c", "print('job_ok' * 1500)"], timeout=10)
+    assert res.returncode == 0
+    assert "job_ok" in res.stdout
+
+
+def test_watcher_fast_extension_and_ignored_dir_filter() -> None:
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\main.aux") is True
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\main.log") is True
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\main.synctex.gz") is True
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\notes.tmp") is True
+    assert _fast_should_drop_manuscript(r"E:\repo\.git\objects\aa\bb.tex") is True
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\main.tex") is False
+    assert _fast_should_drop_manuscript(r"E:\repo\paper\.rebuttal_todo.json") is False
+
+    assert _fast_should_drop_patent(r"E:\pat\~$disclosure.docx") is True
+    assert _fast_should_drop_patent(r"E:\pat\temp.tmp") is True
+    assert _fast_should_drop_patent(r"E:\pat\.git\HEAD") is True
+    assert _fast_should_drop_patent(r"E:\pat\disclosure.md") is False
+    assert _fast_should_drop_patent(r"E:\pat\.patent_meta.json") is False
+
+
+def test_mcp_watcher_isolation_idle_hibernation_and_window_focus(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+
+    ws_root = tmp_path / "ws"
+    mdir = ws_root / "docs" / "manuscripts" / "m1"
+    mdir.mkdir(parents=True)
+    (mdir / "main.tex").write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+
+    # MCP standalone mode disables duplicate file observers
+    mcp_cfg = AppConfig(tmp_path / "cfg_mcp.json")
+    mcp_app = SidecarApp(config=mcp_cfg, initial_workspace=str(ws_root), enable_watchers=False)
+    try:
+        assert mcp_app.watcher._observer is None
+        assert mcp_app.patent_watcher._observer is None
+    finally:
+        mcp_app.stop()
+
+    # Main server lifecycle visibility, idle hibernation, and focus hook
+    cfg = AppConfig(tmp_path / "cfg_main.json")
+    app = SidecarApp(config=cfg, initial_workspace=str(ws_root), enable_watchers=True)
+    focus_calls: list[bool] = []
+    app.focus_window_fn = lambda: focus_calls.append(True)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method: str, path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+        return json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+
+    try:
+        st0 = _req("GET", "/api/lifecycle/status")
+        assert st0["hibernated"] is False
+        assert st0["watchers_enabled"] is True
+
+        vis_off = _req("POST", "/api/lifecycle/visibility", {"visible": False})
+        assert vis_off["visible"] is False
+
+        hib = app.enter_idle_hibernation()
+        assert hib["hibernated"] is True
+        st1 = _req("GET", "/api/lifecycle/status")
+        assert st1["hibernated"] is True
+
+        vis_on = _req("POST", "/api/lifecycle/visibility", {"visible": True})
+        assert vis_on["hibernated"] is False
+        assert vis_on["visible"] is True
+
+        foc = _req("POST", "/api/window/focus", {})
+        assert foc["focused"] is True
+        assert focus_calls == [True]
+    finally:
+        app.stop()
+
+
+def test_power_aware_scheduler_utc_recalibration_and_dedup(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr("patent_timeline.send_windows_toast", lambda title, body, icon_path=None: True)
+
+    cfg = AppConfig(tmp_path / "cfg_sched.json")
+    cfg.update_reminders({"daily_time": "09:30", "advance_days": 30})
+    patent_dir = tmp_path / "p1"
+    patent_dir.mkdir(parents=True)
+    (patent_dir / ".patent_meta.json").write_text(
+        json.dumps(
+            {
+                "title": "Wake Test Patent",
+                "patent_type": "invention",
+                "stage": "filing",
+                "custom_deadlines": [{"id": "d1", "title": "OA回复", "due_date": "2026-12-03", "done": False}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg.record_patent(str(patent_dir), name="Wake Test Patent")
+
+    assert APP_USER_MODEL_ID == "CleckToStart.RebuttalSidecar.Desktop"
+
+    next_utc = compute_next_reminder_utc(cfg)
+    assert next_utc.tzinfo == timezone.utc
+
+    fired: list[dict] = []
+    scheduler = PowerAwareReminderScheduler(cfg, on_alerts_fired=lambda s: fired.append(s))
+    # Force an overdue next_target_utc to simulate waking from laptop sleep
+    scheduler.next_target_utc = datetime.now(timezone.utc) - timedelta(hours=2)
+    res1 = scheduler.recalibrate(reason="power_resume")
+    assert res1["notified"] >= 1
+    assert len(fired) == 1
+
+    # Immediate second wake broadcast on the same day must NOT fire duplicate alerts
+    scheduler.next_target_utc = datetime.now(timezone.utc) - timedelta(minutes=5)
+    res2 = scheduler.recalibrate(reason="time_change")
+    assert res2["notified"] == 0
+    assert len(fired) == 1
+    assert scheduler.next_target_utc > datetime.now(timezone.utc)

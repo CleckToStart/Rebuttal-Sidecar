@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,6 +19,118 @@ else:
     winreg = None
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+PROCESS_SET_QUOTA = 0x0100
+PROCESS_TERMINATE = 0x0001
+
+_JOB_LOCK = threading.Lock()
+_JOB_HANDLE: int | None = None
+
+if os.name == "nt":
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _job_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _job_k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    _job_k32.CreateJobObjectW.restype = wintypes.HANDLE
+    _job_k32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _job_k32.SetInformationJobObject.restype = wintypes.BOOL
+    _job_k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _job_k32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _job_k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _job_k32.OpenProcess.restype = wintypes.HANDLE
+    _job_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _job_k32.CloseHandle.restype = wintypes.BOOL
+else:
+    _job_k32 = None
+
+
+def _get_global_job_handle() -> int | None:
+    """Create once and hold open a Windows Job Object configured to kill children on exit."""
+    global _JOB_HANDLE
+    if os.name != "nt" or _job_k32 is None:
+        return None
+    with _JOB_LOCK:
+        if _JOB_HANDLE is not None:
+            return _JOB_HANDLE
+        job = _job_k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = _job_k32.SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            _job_k32.CloseHandle(job)
+            return None
+        _JOB_HANDLE = int(job)
+        return _JOB_HANDLE
+
+
+def assign_handle_to_job(handle: int | None) -> bool:
+    """Attach an existing Windows process handle to the global kill-on-close Job Object."""
+    if os.name != "nt" or _job_k32 is None or not handle:
+        return False
+    job = _get_global_job_handle()
+    if not job:
+        return False
+    try:
+        return bool(_job_k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))))
+    except Exception:
+        return False
+
+
+def assign_pid_to_job(pid: int) -> bool:
+    """Attach a child process by PID to the global kill-on-close Job Object."""
+    if os.name != "nt" or _job_k32 is None or not pid:
+        return False
+    proc_h = _job_k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, wintypes.DWORD(int(pid)))
+    if not proc_h:
+        return False
+    try:
+        return assign_handle_to_job(int(proc_h))
+    finally:
+        _job_k32.CloseHandle(proc_h)
 TOOLCHAIN_BINARIES = (
     "xelatex",
     "pdflatex",
@@ -242,17 +357,26 @@ def run_cmd(
     env: dict[str, str] | None = None,
     text: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Execute a subprocess safely without console windows or stdin blocking."""
+    """Execute a subprocess safely without console windows, pipe deadlocks, or orphaned child trees."""
     kwargs: dict = {
         "cwd": str(cwd) if cwd else None,
         "env": env,
         "stdin": subprocess.DEVNULL,
-        "capture_output": True,
-        "timeout": timeout,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
         "creationflags": CREATE_NO_WINDOW if os.name == "nt" else 0,
     }
     if text:
         kwargs["text"] = True
         kwargs["encoding"] = "utf-8"
         kwargs["errors"] = "replace"
-    return subprocess.run(args, **kwargs)
+    proc = subprocess.Popen(args, **kwargs)
+    if os.name == "nt":
+        assign_handle_to_job(int(getattr(proc, "_handle", 0) or 0))
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)

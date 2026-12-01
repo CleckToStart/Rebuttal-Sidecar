@@ -4,17 +4,220 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import faulthandler
+import json
 import os
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from ctypes import wintypes
 from pathlib import Path
+from typing import Callable
 
 from config import AppConfig
 from mcp_server import default_runtime_path, run_stdio_mcp_server
-from patent_timeline import run_reminder_check
+from patent_timeline import APP_USER_MODEL_ID, PowerAwareReminderScheduler, run_reminder_check
 from server import SidecarApp
+
+_CRASH_LOG_FP = None
+_SINGLE_INSTANCE_MUTEX: int | None = None
+
+WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
+WM_QUIT = 0x0012
+WM_TIMECHANGE = 0x001E
+WM_POWERBROADCAST = 0x0218
+PBT_APMRESUMESUSPEND = 0x0007
+PBT_APMRESUMEAUTOMATIC = 0x0012
+ERROR_ALREADY_EXISTS = 183
+
+
+def _enable_crash_capture() -> None:
+    """Capture fatal C-extension/Win32 segfault tracebacks into a persistent local crash log."""
+    global _CRASH_LOG_FP
+    try:
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+        log_dir = base / "RebuttalSidecar"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        crash_path = log_dir / "crash.log"
+        _CRASH_LOG_FP = open(crash_path, "a", encoding="utf-8", errors="replace")
+        faulthandler.enable(file=_CRASH_LOG_FP, all_threads=True)
+    except Exception:
+        pass
+
+
+def _register_win_restart_and_appid() -> None:
+    """Bind Windows AppUserModelID for Toast notifications and register crash auto-restart."""
+    if os.name != "nt":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.RegisterApplicationRestart.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        k32.RegisterApplicationRestart.restype = ctypes.c_long
+        k32.RegisterApplicationRestart("", 0)
+    except Exception:
+        pass
+
+
+def _focus_running_instance(workspace_arg: str = "") -> bool:
+    """Ask an already-running desktop Sidecar instance to foreground its window."""
+    rt_path = default_runtime_path()
+    if not rt_path.is_file():
+        return False
+    try:
+        info = json.loads(rt_path.read_text(encoding="utf-8"))
+        http_url = str(info.get("http_url", "")).strip()
+        if not http_url:
+            return False
+        req = urllib.request.Request(
+            f"{http_url}/api/window/focus",
+            data=json.dumps({"workspace": workspace_arg}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return 200 <= resp.status < 300
+    except (OSError, urllib.error.URLError, ValueError):
+        return False
+
+
+def _acquire_single_instance_mutex(workspace_arg: str = "") -> bool:
+    """Return True if this process owns the singleton mutex; False if handed off to running instance."""
+    global _SINGLE_INSTANCE_MUTEX
+    if os.name != "nt":
+        return True
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        handle = k32.CreateMutexW(None, False, "Local\\RebuttalSidecar_SingleInstance_v1")
+        if not handle:
+            return True
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            if _focus_running_instance(workspace_arg):
+                k32.CloseHandle(handle)
+                return False
+        _SINGLE_INSTANCE_MUTEX = int(handle)
+    except Exception:
+        pass
+    return True
+
+
+class Win32PowerMonitor:
+    """Hidden Win32 message-only window listening for system resume and clock-change broadcasts."""
+
+    def __init__(self, on_event: Callable[[str], None]) -> None:
+        self._on_event = on_event
+        self._thread: threading.Thread | None = None
+        self._thread_id: int = 0
+        self._hwnd: int = 0
+        self._ready = threading.Event()
+        self._stop_requested = False
+        self._wndproc_ref = None
+
+    def start(self) -> None:
+        if os.name != "nt" or (self._thread is not None and self._thread.is_alive()):
+            return
+        self._stop_requested = False
+        self._ready.clear()
+        self._thread = threading.Thread(target=self._run_message_loop, name="win32-power-monitor", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=1.5)
+
+    def stop(self) -> None:
+        self._stop_requested = True
+        if os.name != "nt" or not self._thread_id:
+            return
+        try:
+            u32 = ctypes.windll.user32
+            if self._hwnd:
+                u32.PostMessageW(wintypes.HWND(self._hwnd), WM_CLOSE, 0, 0)
+            u32.PostThreadMessageW(wintypes.DWORD(self._thread_id), WM_QUIT, 0, 0)
+        except Exception:
+            pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+    def _dispatch_async(self, reason: str) -> None:
+        threading.Thread(
+            target=self._on_event,
+            args=(reason,),
+            name=f"power-recal-{reason}",
+            daemon=True,
+        ).start()
+
+    def _run_message_loop(self) -> None:
+        try:
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            self._thread_id = int(k32.GetCurrentThreadId())
+
+            lresult_t = ctypes.c_ssize_t
+            wparam_t = ctypes.c_size_t
+            lparam_t = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t)
+
+            class WNDCLASSW(ctypes.Structure):
+                _fields_ = [
+                    ("style", wintypes.UINT),
+                    ("lpfnWndProc", WNDPROC),
+                    ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wintypes.HANDLE),
+                    ("hIcon", wintypes.HANDLE),
+                    ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HANDLE),
+                    ("lpszMenuName", wintypes.LPCWSTR),
+                    ("lpszClassName", wintypes.LPCWSTR),
+                ]
+
+            u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
+            u32.DefWindowProcW.restype = lresult_t
+
+            def _wnd_proc(hwnd, msg, wparam, lparam):
+                if msg == WM_POWERBROADCAST and wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
+                    self._dispatch_async("power_resume")
+                    return 1
+                if msg == WM_TIMECHANGE:
+                    self._dispatch_async("time_change")
+                    return 0
+                if msg == WM_CLOSE:
+                    u32.DestroyWindow(hwnd)
+                    return 0
+                if msg == WM_DESTROY:
+                    u32.PostQuitMessage(0)
+                    return 0
+                return u32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            self._wndproc_ref = WNDPROC(_wnd_proc)
+            hinst = k32.GetModuleHandleW(None)
+            cls_name = f"RebuttalSidecarPowerMsg_{os.getpid()}_{self._thread_id}"
+            wc = WNDCLASSW()
+            wc.lpfnWndProc = self._wndproc_ref
+            wc.hInstance = hinst
+            wc.lpszClassName = cls_name
+            u32.RegisterClassW(ctypes.byref(wc))
+
+            hwnd_message = wintypes.HWND(-3)
+            hwnd = u32.CreateWindowExW(0, cls_name, "RebuttalSidecarPowerMonitor", 0, 0, 0, 0, 0, hwnd_message, None, hinst, None)
+            self._hwnd = int(hwnd) if hwnd else 0
+            self._ready.set()
+            if not hwnd or self._stop_requested:
+                return
+
+            msg = wintypes.MSG()
+            while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                u32.TranslateMessage(ctypes.byref(msg))
+                u32.DispatchMessageW(ctypes.byref(msg))
+        except Exception:
+            self._ready.set()
 
 
 def _resolve_resource_path(rel: str) -> Path:
@@ -183,6 +386,7 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
                 pass
 
             last_max = [form.WindowState == WinForms.FormWindowState.Maximized]
+            last_min = [form.WindowState == WinForms.FormWindowState.Minimized]
 
             def _sync_bounds(_sender, _args) -> None:
                 try:
@@ -194,11 +398,14 @@ def _configure_seamless_winforms(win, icon_path: Path) -> None:
             def _on_size_changed(_sender, _args) -> None:
                 try:
                     is_max = form.WindowState == WinForms.FormWindowState.Maximized
-                    if is_max != last_max[0]:
+                    is_min = form.WindowState == WinForms.FormWindowState.Minimized
+                    if is_max != last_max[0] or is_min != last_min[0]:
                         last_max[0] = is_max
+                        last_min[0] = is_min
                         js = (
                             "window.dispatchEvent(new CustomEvent('rs-win-state',"
-                            f"{{detail:{{maximized:{'true' if is_max else 'false'}}}}}))"
+                            f"{{detail:{{maximized:{'true' if is_max else 'false'},"
+                            f"minimized:{'true' if is_min else 'false'}}}}}))"
                         )
                         threading.Thread(
                             target=lambda: win.evaluate_js(js),
@@ -240,9 +447,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mcp", action="store_true", help="Run standard MCP server over stdio JSON-RPC")
     parser.add_argument("--standalone", action="store_true", help="Do not proxy --mcp to a running desktop instance")
     parser.add_argument("--connect-url", default="", help="Explicit HTTP /mcp endpoint URL for --mcp proxy mode")
+    parser.add_argument("--allow-multi", action="store_true", help="Allow multiple desktop GUI instances")
     args = parser.parse_args(argv)
 
     if not args.mcp:
+        _enable_crash_capture()
         if sys.stdout is None:
             sys.stdout = open(os.devnull, "w", encoding="utf-8")
         if sys.stderr is None:
@@ -258,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                 config=AppConfig(),
                 web_dir=web_dir,
                 initial_workspace=args.workspace,
+                enable_watchers=False,
             ),
             connect_url=args.connect_url,
             runtime_path=default_runtime_path(),
@@ -269,6 +479,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Patent reminder check: checked={summary['checked']} notified={summary['notified']}", flush=True)
         return 0
 
+    if not args.headless and not args.allow_multi:
+        if not _acquire_single_instance_mutex(args.workspace):
+            return 0
+
+    if not args.headless:
+        _register_win_restart_and_appid()
+
     icon_path = _resolve_resource_path("assets/icon.ico")
 
     app = SidecarApp(
@@ -279,6 +496,19 @@ def main(argv: list[str] | None = None) -> int:
     port = app.start(host="127.0.0.1", port=args.port)
     url = f"http://127.0.0.1:{port}"
 
+    reminder_scheduler = PowerAwareReminderScheduler(
+        config=app.config,
+        on_alerts_fired=lambda _sum: app.broker.publish("PATENT_UPDATED", app.get_patent_state_payload()),
+    )
+    power_monitor = Win32PowerMonitor(on_event=lambda reason: reminder_scheduler.recalibrate(reason))
+    reminder_scheduler.start()
+    power_monitor.start()
+
+    def _shutdown_services() -> None:
+        power_monitor.stop()
+        reminder_scheduler.stop()
+        app.stop()
+
     if args.headless:
         print(f"Rebuttal Sidecar headless server listening on {url}", flush=True)
         try:
@@ -287,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         finally:
-            app.stop()
+            _shutdown_services()
         return 0
 
     import webview
@@ -351,9 +581,45 @@ def main(argv: list[str] | None = None) -> int:
             file_types=file_types,
         )
 
+    def _focus_desktop_window() -> None:
+        if not window_holder:
+            return
+        win = window_holder[0]
+
+        def _bring_front() -> None:
+            try:
+                import System.Windows.Forms as WinForms
+                from webview.platforms.winforms import BrowserView
+
+                form = BrowserView.instances.get(win.uid)
+                if form is None:
+                    return
+                if form.WindowState == WinForms.FormWindowState.Minimized:
+                    form.WindowState = WinForms.FormWindowState.Normal
+                form.Show()
+                form.Activate()
+                form.TopMost = True
+                form.TopMost = False
+                ctypes.windll.user32.SetForegroundWindow(form.Handle.ToInt32())
+            except Exception:
+                pass
+
+        try:
+            from System import Action
+            from webview.platforms.winforms import BrowserView
+
+            form = BrowserView.instances.get(win.uid)
+            if form is not None and form.InvokeRequired:
+                form.Invoke(Action(_bring_front))
+                return
+        except Exception:
+            pass
+        _bring_front()
+
     app.folder_dialog_fn = choose_folder
     app.file_dialog_fn = choose_image_file
     app.save_dialog_fn = choose_save_file
+    app.focus_window_fn = _focus_desktop_window
     bridge = WindowBridge(lambda: window_holder[0] if window_holder else None)
     window = webview.create_window(
         "Rebuttal Sidecar",
@@ -370,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     window_holder.append(window)
     window.events.shown += lambda: _configure_seamless_winforms(window, icon_path)
-    window.events.closed += app.stop
+    window.events.closed += _shutdown_services
     start_kwargs: dict = {}
     if icon_path.is_file():
         start_kwargs["icon"] = str(icon_path)

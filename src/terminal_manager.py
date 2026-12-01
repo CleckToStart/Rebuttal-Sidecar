@@ -15,6 +15,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from proc_utils import assign_handle_to_job
+
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
 STARTF_USESTDHANDLES = 0x00000100
@@ -358,6 +360,7 @@ class ConPtySession:
             self._h_process = pi.hProcess
             self._h_thread = pi.hThread
             self.pid = int(pi.dwProcessId)
+            assign_handle_to_job(int(pi.hProcess) if pi.hProcess else None)
         except Exception:
             if attr_initialized:
                 _k32.DeleteProcThreadAttributeList(attr_ptr)
