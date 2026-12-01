@@ -1,5 +1,7 @@
 ﻿param(
     [switch]$OneFile,
+    [switch]$Installer,
+    [switch]$InstallerOnly,
     [switch]$RegisterContextMenu,
     [switch]$UnregisterContextMenu
 )
@@ -33,72 +35,115 @@ if ($UnregisterContextMenu) {
     exit 0
 }
 
-if (-not (Test-Path $PythonExe)) {
-    Write-Error ".venv not found. Create .venv and install dependencies first."
-}
-
-$IconScript = Join-Path $RepoRoot "scripts\generate_icon.py"
-$IconPath = Join-Path $RepoRoot "assets\icon.ico"
-if (-not (Test-Path $IconPath)) {
-    & $PythonExe $IconScript
-}
-
-# Detect MSVC first; fall back to MinGW64 when Visual Studio Build Tools are absent.
-$compilerArgs = @("--mingw64", "--assume-yes-for-downloads")
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if ((Get-Command cl -ErrorAction SilentlyContinue) -or ((Test-Path $vswhere) -and (& $vswhere -latest -products * -property installationPath))) {
-    $compilerArgs = @("--msvc=latest")
-}
-
-$SrcDir = Join-Path $RepoRoot "src"
-$MainPy = Join-Path $SrcDir "main.py"
-$WebDir = Join-Path $RepoRoot "web"
-$env:PYTHONPATH = $SrcDir
-
-$modeArgs = @("--standalone")
-if ($OneFile) {
-    $modeArgs += "--onefile"
-    Write-Host "Building RebuttalSidecar.exe (onefile portable) with Nuitka ($($compilerArgs[0]))..."
-} else {
-    if (Test-Path $StandaloneDir) {
-        Remove-Item -Path $StandaloneDir -Recurse -Force
+function Get-ProjectVersion {
+    $pyproject = Join-Path $RepoRoot "pyproject.toml"
+    if (Test-Path $pyproject) {
+        $match = Select-String -Path $pyproject -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($match) {
+            return $match.Matches[0].Groups[1].Value
+        }
     }
-    $MainDist = Join-Path $DistDir "main.dist"
-    if (Test-Path $MainDist) {
-        Remove-Item -Path $MainDist -Recurse -Force
-    }
-    Write-Host "Building RebuttalSidecar (fast standalone DLL directory) with Nuitka ($($compilerArgs[0]))..."
+    return "1.1.0"
 }
 
-& $PythonExe -m nuitka `
-    @modeArgs `
-    @compilerArgs `
-    --windows-console-mode=disable `
-    --windows-icon-from-ico="$IconPath" `
-    --include-package=webview.platforms.winforms `
-    --include-package=webview.platforms.edgechromium `
-    --include-package=pythonnet `
-    --include-package=clr_loader `
-    --include-module=clr `
-    --include-package-data=webview `
-    --include-data-dir="$WebDir=web" `
-    --include-data-files="$IconPath=assets/icon.ico" `
-    --nofollow-import-to=pytest,unittest,tkinter,PIL,numpy `
-    --remove-output `
-    --output-dir="$DistDir" `
-    --output-filename=RebuttalSidecar.exe `
-    "$MainPy"
-
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+function Find-IsccExe {
+    $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $cands = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    )
+    return ($cands | Where-Object { Test-Path $_ } | Select-Object -First 1)
 }
 
-if (-not $OneFile) {
-    $MainDist = Join-Path $DistDir "main.dist"
-    if (Test-Path $MainDist) {
-        Move-Item -Path $MainDist -Destination $StandaloneDir
+if (-not $InstallerOnly) {
+    if (-not (Test-Path $PythonExe)) {
+        Write-Error ".venv not found. Create .venv and install dependencies first."
     }
-    Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
-} else {
-    Write-Host "Built Nuitka onefile release binary: $OneFileExe"
+
+    $IconScript = Join-Path $RepoRoot "scripts\generate_icon.py"
+    $IconPath = Join-Path $RepoRoot "assets\icon.ico"
+    if (-not (Test-Path $IconPath)) {
+        & $PythonExe $IconScript
+    }
+
+    # Detect MSVC first; fall back to MinGW64 when Visual Studio Build Tools are absent.
+    $compilerArgs = @("--mingw64", "--assume-yes-for-downloads")
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if ((Get-Command cl -ErrorAction SilentlyContinue) -or ((Test-Path $vswhere) -and (& $vswhere -latest -products * -property installationPath))) {
+        $compilerArgs = @("--msvc=latest")
+    }
+
+    $SrcDir = Join-Path $RepoRoot "src"
+    $MainPy = Join-Path $SrcDir "main.py"
+    $WebDir = Join-Path $RepoRoot "web"
+    $env:PYTHONPATH = $SrcDir
+
+    $modeArgs = @("--standalone")
+    if ($OneFile) {
+        $modeArgs += "--onefile"
+        Write-Host "Building RebuttalSidecar.exe (onefile portable) with Nuitka ($($compilerArgs[0]))..."
+    } else {
+        if (Test-Path $StandaloneDir) {
+            Remove-Item -Path $StandaloneDir -Recurse -Force
+        }
+        $MainDist = Join-Path $DistDir "main.dist"
+        if (Test-Path $MainDist) {
+            Remove-Item -Path $MainDist -Recurse -Force
+        }
+        Write-Host "Building RebuttalSidecar (fast standalone DLL directory) with Nuitka ($($compilerArgs[0]))..."
+    }
+
+    & $PythonExe -m nuitka `
+        @modeArgs `
+        @compilerArgs `
+        --windows-console-mode=disable `
+        --windows-icon-from-ico="$IconPath" `
+        --include-package=webview.platforms.winforms `
+        --include-package=webview.platforms.edgechromium `
+        --include-package=pythonnet `
+        --include-package=clr_loader `
+        --include-module=clr `
+        --include-package-data=webview `
+        --include-data-dir="$WebDir=web" `
+        --include-data-files="$IconPath=assets/icon.ico" `
+        --nofollow-import-to=pytest,unittest,tkinter,PIL,numpy `
+        --remove-output `
+        --output-dir="$DistDir" `
+        --output-filename=RebuttalSidecar.exe `
+        "$MainPy"
+
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+
+    if (-not $OneFile) {
+        $MainDist = Join-Path $DistDir "main.dist"
+        if (Test-Path $MainDist) {
+            Move-Item -Path $MainDist -Destination $StandaloneDir
+        }
+        Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
+    } else {
+        Write-Host "Built Nuitka onefile release binary: $OneFileExe"
+    }
+}
+
+if ($Installer -or $InstallerOnly) {
+    if (-not (Test-Path $StandaloneExe)) {
+        Write-Error "Standalone directory not found at $StandaloneDir. Build standalone first (without -OneFile)."
+    }
+    $IsccExe = Find-IsccExe
+    if (-not $IsccExe) {
+        Write-Error "Inno Setup 6 (ISCC.exe) not found. Install via: winget install -e --id JRSoftware.InnoSetup"
+    }
+    $IssPath = Join-Path $RepoRoot "installer\RebuttalSidecar.iss"
+    $Version = Get-ProjectVersion
+    Write-Host "Compiling Windows Installer Setup-$Version via ISCC..."
+    & $IsccExe "/DAppVersion=$Version" "$IssPath"
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+    $SetupExe = Join-Path $DistDir "RebuttalSidecar-Setup-$Version.exe"
+    Write-Host "Built Windows Installer: $SetupExe"
 }
