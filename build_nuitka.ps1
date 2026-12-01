@@ -81,11 +81,16 @@ if (-not $InstallerOnly) {
     $env:PYTHONPATH = $SrcDir
 
     $modeArgs = @("--standalone")
+    $StandaloneLocked = $false
+    $InstallerSourceDir = $StandaloneDir
     if ($OneFile) {
         $modeArgs += "--onefile"
         Write-Host "Building RebuttalSidecar.exe (onefile portable) with Nuitka ($($compilerArgs[0]))..."
     } else {
-        if (Test-Path $StandaloneDir) {
+        $StandaloneLocked = [bool](Get-Process RebuttalSidecar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $StandaloneExe })
+        if ($StandaloneLocked) {
+            Write-Host "Notice: $StandaloneExe is currently running; building installer from staging dist\main.dist without touching the running directory."
+        } elseif (Test-Path $StandaloneDir) {
             Remove-Item -Path $StandaloneDir -Recurse -Force
         }
         $MainDist = Join-Path $DistDir "main.dist"
@@ -121,17 +126,29 @@ if (-not $InstallerOnly) {
     if (-not $OneFile) {
         $MainDist = Join-Path $DistDir "main.dist"
         if (Test-Path $MainDist) {
-            Move-Item -Path $MainDist -Destination $StandaloneDir
+            if ($StandaloneLocked) {
+                $InstallerSourceDir = $MainDist
+                Write-Host "Staged fresh Nuitka build at $MainDist (kept running $StandaloneDir untouched)."
+            } else {
+                Move-Item -Path $MainDist -Destination $StandaloneDir
+                $InstallerSourceDir = $StandaloneDir
+                Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
+            }
+        } else {
+            Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
         }
-        Write-Host "Built Nuitka standalone DLL release: $StandaloneExe"
     } else {
         Write-Host "Built Nuitka onefile release binary: $OneFileExe"
     }
 }
 
 if ($Installer -or $InstallerOnly) {
-    if (-not (Test-Path $StandaloneExe)) {
-        Write-Error "Standalone directory not found at $StandaloneDir. Build standalone first (without -OneFile)."
+    if ($InstallerOnly) {
+        $InstallerSourceDir = $StandaloneDir
+    }
+    $TargetInstallerExe = Join-Path $InstallerSourceDir "RebuttalSidecar.exe"
+    if (-not (Test-Path $TargetInstallerExe)) {
+        Write-Error "Standalone directory not found at $InstallerSourceDir. Build standalone first (without -OneFile)."
     }
     $IsccExe = Find-IsccExe
     if (-not $IsccExe) {
@@ -139,10 +156,13 @@ if ($Installer -or $InstallerOnly) {
     }
     $IssPath = Join-Path $RepoRoot "installer\RebuttalSidecar.iss"
     $Version = Get-ProjectVersion
-    Write-Host "Compiling Windows Installer Setup-$Version via ISCC..."
-    & $IsccExe "/DAppVersion=$Version" "$IssPath"
+    Write-Host "Compiling Windows Installer Setup-$Version via ISCC from $InstallerSourceDir..."
+    & $IsccExe "/DAppVersion=$Version" "/DSourceDir=$InstallerSourceDir" "$IssPath"
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
+    }
+    if (-not $InstallerOnly -and $StandaloneLocked -and (Test-Path (Join-Path $DistDir "main.dist"))) {
+        Remove-Item -Path (Join-Path $DistDir "main.dist") -Recurse -Force -ErrorAction SilentlyContinue
     }
     $SetupExe = Join-Path $DistDir "RebuttalSidecar-Setup-$Version.exe"
     Write-Host "Built Windows Installer: $SetupExe"

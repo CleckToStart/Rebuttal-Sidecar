@@ -1,6 +1,9 @@
 ﻿#ifndef AppVersion
   #define AppVersion "1.1.0"
 #endif
+#ifndef SourceDir
+  #define SourceDir "..\dist\RebuttalSidecar"
+#endif
 
 [Setup]
 AppId={{B4A1E7F9-9C3A-4F6D-8F14-7B8A5C2E1D09}
@@ -35,7 +38,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut (创建桌面快�
 Name: "contextmenu"; Description: "Add Explorer right-click menu: 用 Rebuttal Sidecar 打开"; GroupDescription: "Additional tasks:"
 
 [Files]
-Source: "..\dist\RebuttalSidecar\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Rebuttal Sidecar"; Filename: "{app}\RebuttalSidecar.exe"; AppUserModelID: "CleckToStart.RebuttalSidecar.Desktop"
