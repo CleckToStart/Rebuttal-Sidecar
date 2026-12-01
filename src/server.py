@@ -9,6 +9,7 @@ import os
 import queue
 import secrets
 import socketserver
+import subprocess
 import threading
 import wsgiref.simple_server
 from pathlib import Path
@@ -133,6 +134,7 @@ class SidecarApp:
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
         self.folder_dialog_fn = folder_dialog_fn
         self.file_dialog_fn: Callable[[], str | None] | None = None
+        self.save_dialog_fn: Callable[..., str | None] | None = None
 
         self.broker = SSEBroker()
         self.todo_mgr = TodoManager()
@@ -551,6 +553,32 @@ class SidecarApp:
             content = self.todo_mgr.export_response_letter(mdir, fmt=fmt if fmt in ("md", "tex") else "md")
             return _json_response({"manuscript": name, "format": fmt, "content": content})
 
+        @app.post("/api/todos/export/save")
+        def post_save_todos_export():
+            body = request.json or {}
+            name = str(body.get("manuscript") or self.active_manuscript).strip()
+            fmt = str(body.get("format") or "md").strip().lower()
+            fmt = fmt if fmt in ("md", "tex") else "md"
+            try:
+                mdir = self._manuscript_dir(name)
+                content = self.todo_mgr.export_response_letter(mdir, fmt=fmt)
+                default_name = f"response_letter_{name}.{fmt}"
+                ft = ("LaTeX 文件 (*.tex)", "所有文件 (*.*)") if fmt == "tex" else ("Markdown 文件 (*.md)", "所有文件 (*.*)")
+                out_path = self._resolve_export_target(
+                    body=body,
+                    default_dir=mdir,
+                    default_filename=default_name,
+                    required_ext=f".{fmt}",
+                    file_types=ft,
+                )
+                if out_path is None:
+                    return _json_response({"cancelled": True})
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(content, encoding="utf-8")
+                return _json_response({"cancelled": False, "exported_path": str(out_path)})
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
         @app.put("/api/baseline")
         def put_baseline():
             name = _qstr("manuscript")
@@ -887,14 +915,36 @@ class SidecarApp:
                     out_name = f"{stem}_交底书.docx"
                 if not out_name.lower().endswith(".docx"):
                     out_name += ".docx"
-                out_path = (pdir / "submissions" / Path(out_name).name).resolve()
+                default_dir = pdir / "submissions"
+                out_path = self._resolve_export_target(
+                    body=body,
+                    default_dir=default_dir,
+                    default_filename=Path(out_name).name,
+                    required_ext=".docx",
+                    file_types=("Word 文档 (*.docx)", "所有文件 (*.*)"),
+                )
+                if out_path is None:
+                    return _json_response({"cancelled": True})
+                out_path.parent.mkdir(parents=True, exist_ok=True)
                 export_markdown_to_docx(src_md.read_text(encoding="utf-8", errors="replace"), pdir, out_path, meta=meta)
-                if do_snapshot:
+                exported_rel = ""
+                try:
+                    exported_rel = out_path.relative_to(pdir.resolve()).as_posix()
+                except ValueError:
+                    exported_rel = ""
+                if do_snapshot and exported_rel:
                     create_snapshot(pdir, f"export: 生成交底书 {out_path.name}")
                 state = self.get_patent_state_payload()
                 self.broker.publish("PATENT_UPDATED", state)
-                return _json_response({"exported_rel": f"submissions/{out_path.name}", "state": state})
-            except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                return _json_response(
+                    {
+                        "cancelled": False,
+                        "exported_path": str(out_path),
+                        "exported_rel": exported_rel,
+                        "state": state,
+                    }
+                )
+            except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
                 return _json_response({"error": str(exc)}, status=400)
 
         @app.get("/api/patents/diff")
@@ -1057,10 +1107,77 @@ class SidecarApp:
                 if fmt == "docx":
                     out = pdir / "submissions" / "代理沟通确认单.docx"
                     export_markdown_to_docx(md, pdir, out)
-                    return _json_response({"format": "docx", "exported_rel": f"submissions/{out.name}", "content": md})
+                    return _json_response(
+                        {
+                            "format": "docx",
+                            "exported_path": str(out.resolve()),
+                            "exported_rel": f"submissions/{out.name}",
+                            "content": md,
+                        }
+                    )
                 return _json_response({"format": "md", "content": md})
             except ValueError as exc:
                 return _json_response({"error": str(exc)}, status=400)
+
+        @app.post("/api/patents/feedback/export")
+        def post_patent_feedback_export():
+            body = request.json or {}
+            fmt = str(body.get("format") or "docx").strip().lower()
+            fmt = fmt if fmt in ("md", "docx") else "docx"
+            try:
+                pdir = self._active_patent_path()
+                md = self.patent_mgr.export_reply_sheet_md(pdir)
+                default_name = "代理沟通确认单.docx" if fmt == "docx" else "代理沟通确认单.md"
+                ft = ("Word 文档 (*.docx)", "所有文件 (*.*)") if fmt == "docx" else ("Markdown 文件 (*.md)", "所有文件 (*.*)")
+                out_path = self._resolve_export_target(
+                    body=body,
+                    default_dir=pdir / "submissions",
+                    default_filename=default_name,
+                    required_ext=f".{fmt}",
+                    file_types=ft,
+                )
+                if out_path is None:
+                    return _json_response({"cancelled": True})
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                if fmt == "docx":
+                    export_markdown_to_docx(md, pdir, out_path)
+                else:
+                    out_path.write_text(md, encoding="utf-8")
+                exported_rel = ""
+                try:
+                    exported_rel = out_path.relative_to(pdir.resolve()).as_posix()
+                except ValueError:
+                    exported_rel = ""
+                state = self.get_patent_state_payload()
+                if exported_rel:
+                    self.broker.publish("PATENT_UPDATED", state)
+                return _json_response(
+                    {
+                        "cancelled": False,
+                        "format": fmt,
+                        "exported_path": str(out_path),
+                        "exported_rel": exported_rel,
+                        "content": md,
+                    }
+                )
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.post("/api/system/reveal")
+        def post_system_reveal():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            target_str = str(body.get("path", "")).strip()
+            if not target_str:
+                return _json_response({"error": "Missing path"}, status=400)
+            target = Path(target_str).expanduser().resolve()
+            if not target.exists():
+                return _json_response({"error": "路径不存在"}, status=404)
+            if os.name == "nt":
+                args = ["explorer.exe", f"/select,{target}"] if target.is_file() else ["explorer.exe", str(target)]
+                subprocess.Popen(args)
+            return _json_response({"ok": True})
 
         @app.get("/api/patents/alerts")
         def get_patent_alerts():
@@ -1294,6 +1411,35 @@ class SidecarApp:
         @app.get("/<filepath:path>")
         def static_files(filepath: str):
             return self._serve_static(filepath)
+
+    def _resolve_export_target(
+        self,
+        body: dict,
+        default_dir: Path,
+        default_filename: str,
+        required_ext: str,
+        file_types: tuple[str, ...],
+    ) -> Path | None:
+        """Resolve an export destination via explicit output_path, native Save-As dialog, or default_dir."""
+        explicit = str(body.get("output_path", "")).strip()
+        if explicit:
+            target = Path(explicit).expanduser().resolve()
+        elif body.get("pick_save_path") and self.save_dialog_fn:
+            default_dir.mkdir(parents=True, exist_ok=True)
+            picked = self.save_dialog_fn(
+                default_filename=default_filename,
+                initial_dir=str(default_dir),
+                file_types=file_types,
+            )
+            if not picked:
+                return None
+            target = Path(picked).expanduser().resolve()
+        else:
+            target = (default_dir / default_filename).resolve()
+
+        if required_ext and target.suffix.lower() != required_ext.lower():
+            target = target.with_name(target.name + required_ext)
+        return target
 
     def _is_allowed_local_origin(self) -> bool:
         origin = (request.get_header("Origin") or "").strip().lower()

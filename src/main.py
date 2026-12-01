@@ -259,17 +259,18 @@ def main(argv: list[str] | None = None) -> int:
     webview.settings["ALLOW_DOWNLOADS"] = True
     window_holder: list[webview.Window] = []
 
-    def choose_folder() -> str | None:
+    def _run_sta_dialog(dialog_mode, **kwargs) -> str | None:
         if not window_holder:
             return None
         win = window_holder[0]
-        initial_dir = app.workspace_info.get("project_root") or str(Path.home())
-        folder_mode = getattr(webview, "FOLDER_DIALOG", None) or webview.FileDialog.FOLDER
         result_box: list[str | None] = [None]
 
         def _open_on_sta() -> None:
-            selected = win.create_file_dialog(folder_mode, directory=initial_dir)
-            result_box[0] = selected[0] if selected else None
+            selected = win.create_file_dialog(dialog_mode, **kwargs)
+            if isinstance(selected, (list, tuple)):
+                result_box[0] = selected[0] if selected else None
+            else:
+                result_box[0] = str(selected) if selected else None
 
         # WinForms IFileDialog requires execution on the GUI STA thread.
         try:
@@ -286,38 +287,37 @@ def main(argv: list[str] | None = None) -> int:
         _open_on_sta()
         return result_box[0]
 
+    def choose_folder() -> str | None:
+        initial_dir = app.workspace_info.get("project_root") or str(Path.home())
+        folder_mode = getattr(webview, "FOLDER_DIALOG", None) or webview.FileDialog.FOLDER
+        return _run_sta_dialog(folder_mode, directory=initial_dir)
+
     def choose_image_file() -> str | None:
-        if not window_holder:
-            return None
-        win = window_holder[0]
         initial_dir = app.active_patent_dir or app.workspace_info.get("project_root") or str(Path.home())
         open_mode = getattr(webview, "OPEN_DIALOG", None) or webview.FileDialog.OPEN
-        result_box: list[str | None] = [None]
+        return _run_sta_dialog(
+            open_mode,
+            directory=initial_dir,
+            file_types=("Image files (*.png;*.jpg;*.jpeg;*.svg;*.webp;*.bmp)", "All files (*.*)"),
+        )
 
-        def _open_on_sta() -> None:
-            selected = win.create_file_dialog(
-                open_mode,
-                directory=initial_dir,
-                file_types=("Image files (*.png;*.jpg;*.jpeg;*.svg;*.webp;*.bmp)", "All files (*.*)"),
-            )
-            result_box[0] = selected[0] if selected else None
-
-        try:
-            from System import Action
-            from webview.platforms.winforms import BrowserView
-
-            form = BrowserView.instances.get(win.uid)
-            if form is not None and form.InvokeRequired:
-                form.Invoke(Action(_open_on_sta))
-                return result_box[0]
-        except Exception:
-            pass
-
-        _open_on_sta()
-        return result_box[0]
+    def choose_save_file(
+        default_filename: str = "",
+        initial_dir: str = "",
+        file_types: tuple[str, ...] = ("All files (*.*)",),
+    ) -> str | None:
+        base_dir = initial_dir or app.active_patent_dir or app.workspace_info.get("project_root") or str(Path.home())
+        save_mode = getattr(webview, "SAVE_DIALOG", None) or webview.FileDialog.SAVE
+        return _run_sta_dialog(
+            save_mode,
+            directory=base_dir,
+            save_filename=default_filename,
+            file_types=file_types,
+        )
 
     app.folder_dialog_fn = choose_folder
     app.file_dialog_fn = choose_image_file
+    app.save_dialog_fn = choose_save_file
     bridge = WindowBridge(lambda: window_holder[0] if window_holder else None)
     window = webview.create_window(
         "Rebuttal Sidecar",

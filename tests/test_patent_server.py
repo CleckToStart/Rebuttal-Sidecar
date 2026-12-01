@@ -88,3 +88,60 @@ def test_patent_workbench_full_http_lifecycle(tmp_path: Path, monkeypatch) -> No
         assert len(chk["items"]) == 3
     finally:
         app.stop()
+
+
+def test_custom_save_as_exports_and_dialog_cancellation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    paper_dir = tmp_path / "ws" / "docs" / "manuscripts" / "m1"
+    paper_dir.mkdir(parents=True)
+    (paper_dir / "main.tex").write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+
+    cfg = AppConfig(tmp_path / "cfg_export.json")
+    app = SidecarApp(config=cfg, initial_workspace=str(tmp_path / "ws"))
+    app.todo_mgr.add_item(paper_dir, {"reviewer": "Reviewer #1", "summary": "Fix typo", "response_draft": "Fixed."})
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _post(path: str, body: dict) -> dict:
+        req = urllib.request.Request(
+            f"{base}{path}",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8"))
+
+    try:
+        # 1. Load demo patent
+        _post("/api/patents/demo", {})
+
+        # 2. Custom explicit output_path outside patent folder
+        custom_dir = tmp_path / "UserChosenExports"
+        custom_docx = custom_dir / "custom_disclosure"
+        res_doc = _post("/api/patents/export-docx", {"output_path": str(custom_docx), "snapshot": True})
+        assert res_doc["cancelled"] is False
+        assert Path(res_doc["exported_path"]).name == "custom_disclosure.docx"
+        assert Path(res_doc["exported_path"]).is_file()
+
+        # 3. Mocked save_dialog_fn returning None -> clean cancellation
+        app.save_dialog_fn = lambda **kwargs: None
+        res_cancel = _post("/api/patents/export-docx", {"pick_save_path": True})
+        assert res_cancel == {"cancelled": True}
+
+        # 4. Mocked save_dialog_fn choosing custom path for reply Word + MD + rebuttal letter
+        picked_reply_docx = custom_dir / "reply_custom.docx"
+        app.save_dialog_fn = lambda **kwargs: str(picked_reply_docx)
+        res_reply = _post("/api/patents/feedback/export", {"format": "docx", "pick_save_path": True})
+        assert res_reply["cancelled"] is False and picked_reply_docx.is_file()
+
+        picked_reply_md = custom_dir / "reply_custom.md"
+        app.save_dialog_fn = lambda **kwargs: str(picked_reply_md)
+        res_reply_md = _post("/api/patents/feedback/export", {"format": "md", "pick_save_path": True})
+        assert res_reply_md["cancelled"] is False and "专利代理沟通确认单" in picked_reply_md.read_text(encoding="utf-8")
+
+        picked_letter = custom_dir / "letter_custom.md"
+        app.save_dialog_fn = lambda **kwargs: str(picked_letter)
+        res_letter = _post("/api/todos/export/save", {"manuscript": "m1", "format": "md", "pick_save_path": True})
+        assert res_letter["cancelled"] is False and "Fix typo" in picked_letter.read_text(encoding="utf-8")
+    finally:
+        app.stop()

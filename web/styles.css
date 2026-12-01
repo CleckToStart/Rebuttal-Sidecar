@@ -184,21 +184,41 @@ body {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  padding: 0;
   overflow: hidden;
-  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), padding 0.2s ease;
+  contain: layout style;
+  will-change: width;
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar-collapsed {
   width: 62px;
-  align-items: center;
-  padding: 14px 8px;
-  justify-content: space-between;
 }
 
 .sidebar-expanded {
   width: 274px;
+}
+
+.sidebar-rail {
+  width: 62px;
+  height: 100%;
+  padding: 14px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.sidebar-panel {
+  width: 274px;
+  height: 100%;
   padding: 14px;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  min-height: 0;
+  flex-shrink: 0;
 }
 
 .rail-top, .rail-bottom {
@@ -1657,6 +1677,33 @@ body {
   font-weight: 500;
   box-shadow: var(--shadow-float);
   z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 40px));
+}
+
+.toast-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast-action-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--mint-pill);
+  color: var(--mint-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease;
+}
+
+.toast-action-btn:hover {
+  background: var(--mint-pill-hover);
 }
 
 /* Built-in TeX Installer UI */

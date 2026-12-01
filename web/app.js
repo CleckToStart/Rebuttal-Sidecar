@@ -154,6 +154,9 @@ function sidecarApp() {
     aiCopyTag: "",
     showErrorDrawer: false,
     toastMessage: "",
+    toastActionLabel: "",
+    toastActionPath: "",
+    _toastTimer: null,
 
     // Patent Management Workbench State
     activeWorkbench: "paper",
@@ -268,7 +271,14 @@ function sidecarApp() {
       this.$nextTick(() => {
         this.updateToolbarScrollState();
         if (!this._toolbarResizeObserver && typeof ResizeObserver !== "undefined" && this.$refs.toolbarTrack) {
-          this._toolbarResizeObserver = new ResizeObserver(() => this.updateToolbarScrollState());
+          let rafId = 0;
+          this._toolbarResizeObserver = new ResizeObserver(() => {
+            if (rafId) return;
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              this.updateToolbarScrollState();
+            });
+          });
           this._toolbarResizeObserver.observe(this.$refs.toolbarTrack);
         }
       });
@@ -356,11 +366,34 @@ function sidecarApp() {
       window.addEventListener("pointerup", onUp);
     },
 
-    showToast(msg) {
+    showToast(msg, actionLabel = "", actionPath = "") {
+      if (this._toastTimer) {
+        clearTimeout(this._toastTimer);
+        this._toastTimer = null;
+      }
       this.toastMessage = msg;
-      setTimeout(() => {
-        if (this.toastMessage === msg) this.toastMessage = "";
-      }, 2800);
+      this.toastActionLabel = actionLabel;
+      this.toastActionPath = actionPath;
+      const delay = actionPath ? 6500 : 2800;
+      this._toastTimer = setTimeout(() => {
+        if (this.toastMessage === msg) {
+          this.toastMessage = "";
+          this.toastActionLabel = "";
+          this.toastActionPath = "";
+        }
+      }, delay);
+    },
+
+    async revealPath(targetPath) {
+      if (!targetPath) return;
+      try {
+        await apiJson("/api/system/reveal", {
+          method: "POST",
+          body: JSON.stringify({ path: targetPath }),
+        });
+      } catch (err) {
+        this.showToast(`无法打开目录: ${err.message}`);
+      }
     },
 
     toggleSidebar(next) {
@@ -1223,8 +1256,27 @@ function sidecarApp() {
       setTimeout(() => (this.copyFeedback = ""), 1500);
     },
 
-    downloadExport() {
+    async downloadExport() {
       const ext = this.exportFormat === "tex" ? "tex" : "md";
+      if (this.isDesktopShell) {
+        try {
+          const res = await apiJson("/api/todos/export/save", {
+            method: "POST",
+            body: JSON.stringify({
+              manuscript: this.activeManuscript,
+              format: ext,
+              pick_save_path: true,
+            }),
+          });
+          if (!res.cancelled && res.exported_path) {
+            this.showToast(`已导出回复信: ${res.exported_path}`, "打开所在目录", res.exported_path);
+          }
+          return;
+        } catch (err) {
+          this.showToast(`导出失败: ${err.message}`);
+          return;
+        }
+      }
       const blob = new Blob([this.exportContent], { type: "text/plain;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -1645,14 +1697,22 @@ function sidecarApp() {
       try {
         const res = await apiJson("/api/patents/export-docx", {
           method: "POST",
-          body: JSON.stringify({ source_md: "disclosure.md", snapshot: true }),
+          body: JSON.stringify({
+            source_md: "disclosure.md",
+            snapshot: true,
+            pick_save_path: this.isDesktopShell,
+          }),
         });
-        this.applyPatentState(res.state);
-        this.patentDocRel = res.exported_rel;
-        this.patentDocRev = "";
-        this.patentMainTab = "doc";
-        await this.loadPatentDocument();
-        this.showToast(`已生成并记录快照: ${res.exported_rel}`);
+        if (res.cancelled) return;
+        if (res.state) this.applyPatentState(res.state);
+        if (res.exported_rel) {
+          this.patentDocRel = res.exported_rel;
+          this.patentDocRev = "";
+          this.patentMainTab = "doc";
+          await this.loadPatentDocument();
+        }
+        const savedPath = res.exported_path || res.exported_rel;
+        this.showToast(`已导出 Word 交底书: ${savedPath}`, res.exported_path ? "打开所在目录" : "", res.exported_path || "");
       } catch (err) {
         this.showToast(`导出失败: ${err.message}`);
       } finally {
@@ -1968,9 +2028,41 @@ function sidecarApp() {
     },
 
     async exportPatentReplyWord() {
-      const res = await apiJson("/api/patents/feedback/export?format=docx");
-      await this.loadPatentState();
-      this.showToast(`已生成 ${res.exported_rel}`);
+      try {
+        const res = await apiJson("/api/patents/feedback/export", {
+          method: "POST",
+          body: JSON.stringify({ format: "docx", pick_save_path: this.isDesktopShell }),
+        });
+        if (res.cancelled) return;
+        await this.loadPatentState();
+        const savedPath = res.exported_path || res.exported_rel;
+        this.showToast(`已导出 Word 确认单: ${savedPath}`, res.exported_path ? "打开所在目录" : "", res.exported_path || "");
+      } catch (err) {
+        this.showToast(`导出失败: ${err.message}`);
+      }
+    },
+
+    async savePatentReplyMarkdown() {
+      if (!this.isDesktopShell) {
+        const blob = new Blob([this.patentReplyExportContent], { type: "text/markdown;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "代理沟通确认单.md";
+        a.click();
+        URL.revokeObjectURL(a.href);
+        return;
+      }
+      try {
+        const res = await apiJson("/api/patents/feedback/export", {
+          method: "POST",
+          body: JSON.stringify({ format: "md", pick_save_path: true }),
+        });
+        if (!res.cancelled && res.exported_path) {
+          this.showToast(`已导出确认单: ${res.exported_path}`, "打开所在目录", res.exported_path);
+        }
+      } catch (err) {
+        this.showToast(`导出失败: ${err.message}`);
+      }
     },
 
     openAiPatentPopover(toggle = false) {
@@ -2149,8 +2241,13 @@ function sidecarApp() {
       if (this._termResizeObserver || typeof ResizeObserver === "undefined") return;
       const host = this.$refs.terminalHost;
       if (!host) return;
+      let rafId = 0;
       this._termResizeObserver = new ResizeObserver(() => {
-        if (this.terminalOpen) this.fitActiveTerminal();
+        if (!this.terminalOpen || rafId) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          this.fitActiveTerminal();
+        });
       });
       this._termResizeObserver.observe(host);
     },

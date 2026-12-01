@@ -29,7 +29,7 @@
   <div class="app-shell">
     <!-- Left Codex-Style Workspace & Project Tree Sidebar -->
     <aside class="sidebar" :class="sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'">
-      <template x-if="!sidebarExpanded">
+      <div class="sidebar-rail" x-show="!sidebarExpanded">
         <div class="rail-top">
           <div class="brand-glyph" title="Rebuttal Sidecar">
             <img src="/favicon.svg" alt="" width="24" height="24" />
@@ -58,18 +58,15 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 1c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>
           </button>
         </div>
-      </template>
-      <template x-if="!sidebarExpanded">
         <div class="rail-bottom">
           <button class="rail-btn" @click="activeWorkbench === 'paper' ? openCompilerModal() : openPatentSettings()" :title="activeWorkbench === 'paper' ? '编译器设置' : '生命周期与年费提醒设置'">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
         </div>
-      </template>
+      </div>
 
-      <!-- Paper Sidebar Expanded -->
-      <template x-if="sidebarExpanded && activeWorkbench === 'paper'">
-        <div style="display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;">
+      <!-- Paper Sidebar Expanded (kept mounted with x-show for stutter-free expand) -->
+      <div class="sidebar-panel" x-show="sidebarExpanded && activeWorkbench === 'paper'">
           <div class="sidebar-top-row">
             <div class="brand-glyph brand-glyph-inline" title="Rebuttal Sidecar">
               <img src="/favicon.svg" alt="" width="22" height="22" />
@@ -163,12 +160,10 @@
             <button class="btn btn-soft btn-sm" @click="openDemoWorkspace()">加载示例返修工程</button>
             <button class="btn btn-soft btn-sm" @click="openHelpModal('init')">✨ AI 目录与文档助手</button>
           </div>
-        </div>
-      </template>
+      </div>
 
-      <!-- Patent Sidebar Expanded -->
-      <template x-if="sidebarExpanded && activeWorkbench === 'patent'">
-        <div style="display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;">
+      <!-- Patent Sidebar Expanded (kept mounted with x-show for stutter-free expand) -->
+      <div class="sidebar-panel" x-show="sidebarExpanded && activeWorkbench === 'patent'">
           <div class="sidebar-top-row">
             <div class="brand-glyph brand-glyph-inline" title="Rebuttal Sidecar">
               <img src="/favicon.svg" alt="" width="22" height="22" />
@@ -250,8 +245,7 @@
             <button class="btn btn-soft btn-sm" @click="openDemoPatent()">加载示例专利工程</button>
             <button class="btn btn-soft btn-sm" @click="openHelpModal('patent_init')">✨ AI 专利交底与拆解助手</button>
           </div>
-        </div>
-      </template>
+      </div>
     </aside>
 
     <!-- Main Column -->
@@ -1789,7 +1783,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-soft" @click="copyExport()" x-text="copyFeedback || '复制内容'"></button>
-        <button class="btn btn-mint" @click="downloadExport()">下载文件</button>
+        <button class="btn btn-mint" @click="downloadExport()">选择路径导出...</button>
       </div>
     </div>
   </div>
@@ -1946,7 +1940,8 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-soft" @click="copyAiPrompt(patentReplyExportContent, 'pat_reply')" x-text="aiCopyTag === 'pat_reply' ? '✓ 已复制' : '复制全文'"></button>
-        <button class="btn btn-mint" @click="exportPatentReplyWord()">同步导出 Word 确认单</button>
+        <button class="btn btn-soft" @click="savePatentReplyMarkdown()">导出 Markdown...</button>
+        <button class="btn btn-mint" @click="exportPatentReplyWord()">导出 Word 确认单...</button>
       </div>
     </div>
   </div>
@@ -2165,7 +2160,11 @@
     x-transition:leave="rs-toast-leave"
     x-transition:leave-start="rs-toast-end"
     x-transition:leave-end="rs-toast-start"
-    x-text="toastMessage"
-  ></div>
+  >
+    <span class="toast-text" x-text="toastMessage"></span>
+    <template x-if="toastActionPath">
+      <button class="toast-action-btn" @click="revealPath(toastActionPath)" x-text="toastActionLabel || '打开所在目录'"></button>
+    </template>
+  </div>
 </body>
 </html>
