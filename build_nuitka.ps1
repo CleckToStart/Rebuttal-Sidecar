@@ -108,7 +108,7 @@ if (-not $InstallerOnly) {
         --include-package-data=webview `
         --include-data-dir="$WebDir=web" `
         --include-data-files="$IconPath=assets/icon.ico" `
-        --nofollow-import-to=pytest,unittest,tkinter,PIL,numpy `
+        --nofollow-import-to=pytest,unittest,tkinter,_tkinter,PIL,numpy,pydoc,pdb,doctest `
         --remove-output `
         --output-dir="$DistDir" `
         --output-filename=RebuttalSidecar.exe `

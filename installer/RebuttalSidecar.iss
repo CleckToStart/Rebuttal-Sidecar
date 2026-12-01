@@ -38,11 +38,13 @@ Name: "contextmenu"; Description: "Add Explorer right-click menu: 用 Rebuttal S
 Source: "..\dist\RebuttalSidecar\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Rebuttal Sidecar"; Filename: "{app}\RebuttalSidecar.exe"
+Name: "{group}\Rebuttal Sidecar"; Filename: "{app}\RebuttalSidecar.exe"; AppUserModelID: "CleckToStart.RebuttalSidecar.Desktop"
 Name: "{group}\卸载 Rebuttal Sidecar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Rebuttal Sidecar"; Filename: "{app}\RebuttalSidecar.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Rebuttal Sidecar"; Filename: "{app}\RebuttalSidecar.exe"; AppUserModelID: "CleckToStart.RebuttalSidecar.Desktop"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\CleckToStart.RebuttalSidecar.Desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "Rebuttal Sidecar"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\CleckToStart.RebuttalSidecar.Desktop"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\assets\icon.ico"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\RebuttalSidecar"; ValueType: string; ValueName: ""; ValueData: "用 Rebuttal Sidecar 打开"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\RebuttalSidecar"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\RebuttalSidecar.exe,0"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\RebuttalSidecar\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RebuttalSidecar.exe"" ""%1"""; Tasks: contextmenu; Flags: uninsdeletekey
