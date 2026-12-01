@@ -105,8 +105,6 @@ body {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  -webkit-app-region: drag;
-  app-region: drag;
 }
 
 .brand-glyph-inline {
@@ -114,9 +112,7 @@ body {
   height: 28px;
 }
 
-.desktop-frameless .quick-toolbar,
-.desktop-frameless .sidebar-top-row,
-.desktop-frameless .rail-top {
+.desktop-frameless .quick-toolbar {
   -webkit-app-region: drag;
   app-region: drag;
 }
@@ -129,6 +125,7 @@ body {
 .desktop-frameless a,
 .desktop-frameless .segmented-capsule,
 .desktop-frameless .toggle-pill,
+.desktop-frameless .help-tip,
 .desktop-frameless .no-drag {
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -173,6 +170,16 @@ body {
   display: flex;
   gap: 12px;
   min-width: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, padding 0.2s ease;
+}
+
+.app-shell.win-morphing {
+  transform: scale(0.992);
+  opacity: 0.92;
+}
+
+.is-maximized .app-shell {
+  padding: 8px;
 }
 
 /* Codex-Style Left Sidebar */
@@ -2411,4 +2418,445 @@ body {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Unified Minimalist Frosted Global Loader (Startup & Workbench Switch) */
+.global-loader-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  background: rgba(238, 242, 246, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: grid;
+  place-items: center;
+  user-select: none;
+}
+
+.global-loader-core {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.loader-ring-wrap {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+}
+
+.loader-orbit {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(35, 31, 66, 0.12);
+  border-top-color: #15a697;
+  border-right-color: #231f42;
+  animation: spin 0.85s cubic-bezier(0.45, 0.15, 0.55, 0.85) infinite;
+}
+
+.loader-brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(27, 26, 51, 0.1);
+  display: grid;
+  place-items: center;
+}
+
+.loader-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--indigo);
+  letter-spacing: 0.02em;
+}
+
+/* Hover Question-Mark Tooltip Component */
+.help-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.help-tip-icon {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: help;
+  padding: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.help-tip:hover .help-tip-icon,
+.help-tip:focus-within .help-tip-icon {
+  border-color: #15a697;
+  background: #e6f7f4;
+  color: #0b4a43;
+}
+
+.help-tip-bubble {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-3px);
+  width: max-content;
+  max-width: 280px;
+  background: #1b1e32;
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  padding: 8px 11px;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 95;
+  white-space: normal;
+  text-align: left;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.help-tip-right .help-tip-bubble {
+  left: auto;
+  right: 0;
+  transform: translateY(-3px);
+}
+
+.help-tip-left .help-tip-bubble {
+  left: 0;
+  transform: translateY(-3px);
+}
+
+.help-tip:hover .help-tip-bubble,
+.help-tip:focus-within .help-tip-bubble {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.help-tip-right:hover .help-tip-bubble,
+.help-tip-right:focus-within .help-tip-bubble,
+.help-tip-left:hover .help-tip-bubble,
+.help-tip-left:focus-within .help-tip-bubble {
+  transform: translateY(0);
+}
+
+/* Patent Diff Visual Compare Cards & Snapshot Timeline */
+.diff-compare-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+@media (max-width: 980px) {
+  .diff-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.diff-side-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.diff-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.diff-side-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+}
+
+.diff-side-badge.old { background: #fee2e2; color: #991b1b; }
+.diff-side-badge.new { background: #d1fae5; color: #065f46; }
+
+.diff-side-selects {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diff-side-selects .pill-select {
+  flex: 1 1 110px;
+  max-width: none;
+  background: #ffffff;
+}
+
+.diff-swap-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--indigo);
+  font-weight: 700;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.diff-swap-btn:hover {
+  background: #e6f7f4;
+  transform: rotate(180deg);
+}
+
+.snapshot-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.snapshot-strip-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.snapshot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.snapshot-chip.is-left { border-color: #fca5a5; background: #fef2f2; }
+.snapshot-chip.is-right { border-color: #6ee7b7; background: #ecfdf5; }
+
+.snapshot-op-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #edf2f7;
+  color: var(--indigo);
+  cursor: pointer;
+}
+
+.snapshot-op-btn:hover { background: var(--mint-pill); color: var(--mint-ink); }
+
+.milestone-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* Patent Figures + Numerals + Tables Workbench */
+.fig-status-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.fig-status-pill.ok { background: #d1fae5; color: #065f46; }
+.fig-status-pill.warn { background: #fef3c7; color: #92400e; }
+
+.insert-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.insert-row .pill-select {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  font-size: 11.5px;
+  padding: 4px 8px;
+}
+
+.undeclared-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.table-template-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.table-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.table-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.table-title-input {
+  flex: 1;
+  min-width: 180px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.table-grid-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.patent-table-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.patent-table-grid th,
+.patent-table-grid td {
+  border: 1px solid var(--border);
+  padding: 4px;
+  min-width: 96px;
+}
+
+.patent-table-grid th {
+  background: var(--surface-subtle);
+}
+
+.patent-table-grid input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-family: inherit;
+  padding: 3px 5px;
+  outline: none;
+}
+
+.patent-table-grid th input {
+  font-weight: 700;
+  color: var(--indigo);
+}
+
+.patent-table-grid input:focus {
+  background: #f0fdfa;
+  border-radius: 4px;
+}
+
+/* Global Patent Reminders Manager Modal */
+.all-patents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.patent-rem-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.patent-rem-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.patent-rem-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.patent-rem-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.patent-rem-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }

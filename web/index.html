@@ -26,7 +26,28 @@
     </div>
   </template>
   <div class="app-drag-strip" x-show="isDesktopShell" @dblclick="toggleMaximizeWindow()"></div>
-  <div class="app-shell">
+  <!-- Unified Minimalist Frosted Global Loader (Startup & Workbench Switching) -->
+  <div
+    class="global-loader-overlay"
+    x-show="globalLoading"
+    x-transition:enter="rs-fade-enter"
+    x-transition:enter-start="rs-fade-start"
+    x-transition:enter-end="rs-fade-end"
+    x-transition:leave="rs-fade-leave"
+    x-transition:leave-start="rs-fade-end"
+    x-transition:leave-end="rs-fade-start"
+  >
+    <div class="global-loader-core">
+      <div class="loader-ring-wrap">
+        <div class="loader-orbit"></div>
+        <div class="loader-brand-mark">
+          <img src="/favicon.svg" alt="" width="20" height="20" />
+        </div>
+      </div>
+      <div class="loader-label" x-text="globalLoadingText"></div>
+    </div>
+  </div>
+  <div class="app-shell" :class="{ 'win-morphing': winMorphing }">
     <!-- Left Codex-Style Workspace & Project Tree Sidebar -->
     <aside class="sidebar" :class="sidebarExpanded ? 'sidebar-expanded' : 'sidebar-collapsed'">
       <div class="sidebar-rail" x-show="!sidebarExpanded">
@@ -53,9 +74,6 @@
           </button>
           <button class="rail-btn" @click="openMcpModal()" title="MCP Server 接入与配置">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v6"/><path d="M8 6v4"/><path d="M16 6v4"/><path d="M6 10h12v3a6 6 0 0 1-12 0v-3z"/><path d="M12 19v3"/></svg>
-          </button>
-          <button class="rail-btn" @click="openHelpModal(activeWorkbench === 'patent' ? 'patent_init' : 'init')" title="帮助与 AI 提示词助手">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 1c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>
           </button>
         </div>
         <div class="rail-bottom">
@@ -158,7 +176,6 @@
 
           <div class="sidebar-footer">
             <button class="btn btn-soft btn-sm" @click="openDemoWorkspace()">加载示例返修工程</button>
-            <button class="btn btn-soft btn-sm" @click="openHelpModal('init')">✨ AI 目录与文档助手</button>
           </div>
       </div>
 
@@ -228,7 +245,7 @@
 
                     <div class="tree-group-head"><span>模块视图</span></div>
                     <button class="tree-item" :class="{ active: patentMainTab === 'figures' }" @click="patentMainTab = 'figures'">
-                      <span class="tree-item-name">说明书附图与标号</span>
+                      <span class="tree-item-name">附图、标号与表格</span>
                       <span class="role-chip" x-text="(patent.figures || []).length + ' 图'"></span>
                     </button>
                     <button class="tree-item" :class="{ active: patentMainTab === 'timeline' }" @click="patentMainTab = 'timeline'">
@@ -243,7 +260,6 @@
 
           <div class="sidebar-footer">
             <button class="btn btn-soft btn-sm" @click="openDemoPatent()">加载示例专利工程</button>
-            <button class="btn btn-soft btn-sm" @click="openHelpModal('patent_init')">✨ AI 专利交底与拆解助手</button>
           </div>
       </div>
     </aside>
@@ -369,7 +385,7 @@
           <div class="segmented-capsule">
             <button class="seg-btn" :class="{ active: patentMainTab === 'doc' }" @click="patentMainTab = 'doc'">文档预览</button>
             <button class="seg-btn" :class="{ active: patentMainTab === 'diff' }" @click="openPatentDiffTab()">版本 Diff</button>
-            <button class="seg-btn" :class="{ active: patentMainTab === 'figures' }" @click="patentMainTab = 'figures'">附图与标号</button>
+            <button class="seg-btn" :class="{ active: patentMainTab === 'figures' }" @click="patentMainTab = 'figures'">附图与表格</button>
             <button class="seg-btn" :class="{ active: patentMainTab === 'timeline' }" @click="patentMainTab = 'timeline'">时间轴与年费</button>
           </div>
         </template>
@@ -614,7 +630,10 @@
               <div class="viewer-header">
                 <div class="viewer-title-group">
                   <span class="viewer-title" x-text="viewerTitleText()"></span>
-                  <span class="viewer-sub" x-text="viewerSubText()"></span>
+                  <span class="help-tip help-tip-left" x-show="viewerSubText()">
+                    <button type="button" class="help-tip-icon" aria-label="视图说明">?</button>
+                    <span class="help-tip-bubble" x-text="viewerSubText()"></span>
+                  </span>
                 </div>
 
                 <div class="viewer-controls" x-show="activeDocTarget.type === 'main' || companionViewMode === 'pdf'">
@@ -885,7 +904,10 @@
                   <div class="viewer-header">
                     <div class="viewer-title-group">
                       <span class="viewer-title" x-text="patentDocRel || '未选择文档'"></span>
-                      <span class="viewer-sub" x-text="patentDoc.has_redlines ? '含 Word 修订痕迹与批注高亮' : '支持与 AI 协同编辑交底书并一键导出 .docx'"></span>
+                      <span class="help-tip help-tip-left">
+                        <button type="button" class="help-tip-icon" aria-label="文档预览说明">?</button>
+                        <span class="help-tip-bubble" x-text="patentDoc.has_redlines ? '已自动高亮 Word 修订增删痕迹与批注锚点，可直接将批注一键导入左侧意见看板。' : '支持与 AI 协同编辑 Markdown 交底书，也可随时导出为规范中文专利 Word (.docx) 交底书。'"></span>
+                      </span>
                     </div>
                     <div class="viewer-controls">
                       <select class="pill-select" x-model="patentDocRev" @change="loadPatentDocument()">
@@ -943,7 +965,7 @@
                             </template>
                             <template x-if="blk.type === 'image' && blk.path">
                               <div class="doc-inline-figure">
-                                <img :src="'/api/patents/figures/' + encodeURIComponent(blk.path.split('/').pop()) + '?t=' + Date.now()" :alt="blk.alt" />
+                                <img :src="'/api/patents/figures/' + encodeURIComponent(blk.path.split('/').pop()) + '?v=' + figureCacheBust" :alt="blk.alt" />
                                 <div class="doc-fig-cap" x-text="blk.alt"></div>
                               </div>
                             </template>
@@ -973,40 +995,81 @@
                   <div class="viewer-header viewer-header-stacked">
                     <div class="viewer-header-top">
                       <div class="viewer-title-group">
-                        <span class="viewer-title">跨版本 / 跨格式差异对比</span>
-                        <span class="viewer-sub">支持比对任意本地历史快照与当前 Markdown / Word 交底书</span>
+                        <span class="viewer-title">版本对比与历史快照</span>
+                        <span class="help-tip help-tip-left">
+                          <button type="button" class="help-tip-icon" aria-label="版本对比说明">?</button>
+                          <span class="help-tip-bubble">选择左侧基准版本 A 与右侧目标版本 B，可跨历史快照或跨格式（Markdown 与代理修改稿 .docx）自动高亮增删改差异；下方时间线可一键指定任意里程碑。</span>
+                        </span>
                       </div>
-                      <button class="btn btn-indigo btn-sm" :disabled="isRunningPatentDiff" @click="runPatentDiff()">
-                        <span class="spinner" x-show="isRunningPatentDiff"></span>
-                        <span x-text="isRunningPatentDiff ? '对比中...' : '对比'"></span>
-                      </button>
+                      <div class="viewer-controls">
+                        <button class="btn btn-soft btn-sm" @click="openSnapshotModal()">+ 保存当前版本</button>
+                        <button class="btn btn-indigo btn-sm" :disabled="isRunningPatentDiff" @click="runPatentDiff()">
+                          <span class="spinner" x-show="isRunningPatentDiff"></span>
+                          <span x-text="isRunningPatentDiff ? '对比中...' : '立即对比'"></span>
+                        </button>
+                      </div>
                     </div>
-                    <div class="diff-picker-bar">
-                      <select class="pill-select diff-select" x-model="patentDiffForm.left_rel">
-                        <template x-for="doc in (patent.documents || [])" :key="'l:' + doc.rel_path">
-                          <option :value="doc.rel_path" x-text="'旧版: ' + doc.name"></option>
-                        </template>
-                      </select>
-                      <select class="pill-select diff-select" x-model="patentDiffForm.left_rev">
-                        <option value="">工作区</option>
-                        <template x-for="s in (patent.snapshots || [])" :key="'lr:' + s.commit">
-                          <option :value="s.ref" x-text="s.label"></option>
-                        </template>
-                      </select>
-                      <span style="font-size:12px;color:var(--muted);flex-shrink:0;">→</span>
-                      <select class="pill-select diff-select" x-model="patentDiffForm.right_rel">
-                        <template x-for="doc in (patent.documents || [])" :key="'r:' + doc.rel_path">
-                          <option :value="doc.rel_path" x-text="'新版: ' + doc.name"></option>
-                        </template>
-                      </select>
-                      <select class="pill-select diff-select" x-model="patentDiffForm.right_rev">
-                        <option value="">工作区</option>
-                        <template x-for="s in (patent.snapshots || [])" :key="'rr:' + s.commit">
-                          <option :value="s.ref" x-text="s.label"></option>
-                        </template>
-                      </select>
+
+                    <div class="diff-compare-grid">
+                      <div class="diff-side-card">
+                        <div class="diff-side-head">
+                          <span class="diff-side-badge old">基准版本 A (旧)</span>
+                          <span x-text="patentDiffForm.left_rev ? '历史快照' : '当前编辑稿'"></span>
+                        </div>
+                        <div class="diff-side-selects">
+                          <select class="pill-select" x-model="patentDiffForm.left_rel" @change="runPatentDiff()">
+                            <template x-for="doc in (patent.documents || [])" :key="'l:' + doc.rel_path">
+                              <option :value="doc.rel_path" x-text="doc.name"></option>
+                            </template>
+                          </select>
+                          <select class="pill-select" x-model="patentDiffForm.left_rev" @change="runPatentDiff()">
+                            <option value="">当前编辑稿</option>
+                            <template x-for="s in (patent.snapshots || [])" :key="'lr:' + s.commit">
+                              <option :value="s.ref" x-text="formatSnapshotOption(s)"></option>
+                            </template>
+                          </select>
+                        </div>
+                      </div>
+
+                      <button class="diff-swap-btn" @click="swapPatentDiffSides()" title="对调 A / B 对比方向">⇄</button>
+
+                      <div class="diff-side-card">
+                        <div class="diff-side-head">
+                          <span class="diff-side-badge new">目标版本 B (新)</span>
+                          <span x-text="patentDiffForm.right_rev ? '历史快照' : '当前编辑稿'"></span>
+                        </div>
+                        <div class="diff-side-selects">
+                          <select class="pill-select" x-model="patentDiffForm.right_rel" @change="runPatentDiff()">
+                            <template x-for="doc in (patent.documents || [])" :key="'r:' + doc.rel_path">
+                              <option :value="doc.rel_path" x-text="doc.name"></option>
+                            </template>
+                          </select>
+                          <select class="pill-select" x-model="patentDiffForm.right_rev" @change="runPatentDiff()">
+                            <option value="">当前编辑稿</option>
+                            <template x-for="s in (patent.snapshots || [])" :key="'rr:' + s.commit">
+                              <option :value="s.ref" x-text="formatSnapshotOption(s)"></option>
+                            </template>
+                          </select>
+                        </div>
+                      </div>
                     </div>
                   </div>
+
+                  <div class="snapshot-strip" x-show="(patent.snapshots || []).length > 0">
+                    <span class="snapshot-strip-label">版本时间线：</span>
+                    <template x-for="s in (patent.snapshots || []).slice(0, 10)" :key="'tl:' + s.commit">
+                      <div
+                        class="snapshot-chip"
+                        :class="{ 'is-left': patentDiffForm.left_rev === s.ref, 'is-right': patentDiffForm.right_rev === s.ref }"
+                        :title="s.label"
+                      >
+                        <span x-text="s.tags?.length ? s.tags[0] : s.date"></span>
+                        <button class="snapshot-op-btn" @click="setDiffLeftSnapshot(s)">设为 A</button>
+                        <button class="snapshot-op-btn" @click="setDiffRightSnapshot(s)">设为 B</button>
+                      </div>
+                    </template>
+                  </div>
+
                   <div class="patent-scroll-area">
                     <div class="diff-summary-bar" x-show="patentDiffResult.summary">
                       <span class="diff-stat-add" x-text="'+ 新增 ' + (patentDiffResult.summary?.added || 0) + ' 段'"></span>
@@ -1026,65 +1089,171 @@
                 </div>
               </template>
 
-              <!-- Tab 3: Figures & Reference Numerals -->
+              <!-- Tab 3: Figures, Reference Numerals & Table Workbench -->
               <template x-if="patentMainTab === 'figures'">
                 <div class="patent-pane">
                   <div class="viewer-header">
                     <div class="viewer-title-group">
-                      <span class="viewer-title">说明书附图与附图标记管理</span>
-                      <span class="viewer-sub">自动校验附图标记（如 101-模块名）在交底书正文中的出现与一致性</span>
+                      <span class="viewer-title">附图、标号与表格工作台</span>
+                      <span class="help-tip help-tip-left">
+                        <button type="button" class="help-tip-icon" aria-label="附图与表格说明">?</button>
+                        <span class="help-tip-bubble">集中管理说明书附图、部件附图标记字典与结构化表格，支持选定交底书章节后一键插入正文，并在导出 Word 时自动排版为标准插图与表格。</span>
+                      </span>
+                      <div class="segmented-capsule">
+                        <button class="seg-btn" :class="{ active: patentAssetTab === 'figures' }" @click="patentAssetTab = 'figures'" x-text="'🖼 附图 (' + (patent.figures || []).length + ')'"></button>
+                        <button class="seg-btn" :class="{ active: patentAssetTab === 'numerals' }" @click="patentAssetTab = 'numerals'" x-text="'🏷 标号 (' + (patentMetaForm.reference_numerals || []).length + ')'"></button>
+                        <button class="seg-btn" :class="{ active: patentAssetTab === 'tables' }" @click="patentAssetTab = 'tables'" x-text="'📊 表格 (' + (patentMetaForm.tables || []).length + ')'"></button>
+                      </div>
                     </div>
                     <div class="viewer-controls">
-                      <button class="btn btn-mint btn-sm" @click="importPatentFigure()">+ 导入附图文件</button>
-                      <button class="btn btn-soft btn-sm" @click="refreshNumeralCheck()">刷新标号核查</button>
+                      <select class="pill-select" x-model="insertTargetSection" title="一键插入到交底书的指定章节">
+                        <option value="">插入到文末</option>
+                        <template x-for="h in (patent.headings || [])" :key="h">
+                          <option :value="h" x-text="'插入位置: ' + h"></option>
+                        </template>
+                      </select>
+                      <template x-if="patentAssetTab === 'figures'">
+                        <button class="btn btn-mint btn-sm" @click="importPatentFigure()">+ 导入附图</button>
+                      </template>
+                      <template x-if="patentAssetTab === 'numerals'">
+                        <button class="btn btn-soft btn-sm" @click="refreshNumeralCheck()">核查一致性</button>
+                      </template>
+                      <template x-if="patentAssetTab === 'tables'">
+                        <button class="btn btn-mint btn-sm" @click="savePatentMeta()">保存全部表格</button>
+                      </template>
                     </div>
                   </div>
-                  <div class="patent-scroll-area">
-                    <div class="figures-grid">
-                      <template x-for="fig in (patent.figures || [])" :key="fig.filename">
-                        <div class="fig-card">
-                          <div class="fig-thumb" @click="lightboxFigureUrl = '/api/patents/figures/' + encodeURIComponent(fig.filename)">
-                            <img :src="'/api/patents/figures/' + encodeURIComponent(fig.filename) + '?v=' + figureCacheBust" :alt="fig.caption" />
-                          </div>
-                          <div class="fig-meta">
-                            <div class="fig-head-row">
-                              <strong x-text="'图' + fig.fig_no"></strong>
-                              <span x-text="fig.filename"></span>
-                            </div>
-                            <input type="text" class="fig-caption-input" :value="fig.caption" @change="updateFigureCaption(fig.filename, $event.target.value)" />
-                            <div class="fig-actions">
-                              <button class="btn btn-soft btn-sm" @click="copyFigureMdSnippet(fig)">复制 MD 引用</button>
-                              <button class="btn btn-soft btn-sm" @click="lightboxFigureUrl = '/api/patents/figures/' + encodeURIComponent(fig.filename)">放大查看</button>
-                            </div>
-                          </div>
-                        </div>
-                      </template>
-                    </div>
 
-                    <div class="numeral-panel">
-                      <div class="toolchain-header">
-                        <span>附图标记字典与正文一致性核查</span>
-                        <button class="btn btn-indigo btn-sm" @click="addReferenceNumeral()">+ 添加标号</button>
-                      </div>
-                      <template x-if="(patent.numeral_check?.undeclared || []).length > 0">
-                        <div class="undeclared-warn">
-                          正文中检测到未登记在字典中的标号：<strong x-text="patent.numeral_check.undeclared.join(', ')"></strong>
+                  <div class="patent-scroll-area">
+                    <!-- Sub-tab 1: Figures -->
+                    <template x-if="patentAssetTab === 'figures'">
+                      <div>
+                        <template x-if="(patent.figures || []).length === 0">
+                          <div class="empty-hint">暂无附图，点击右上角「+ 导入附图」即可快速加入图片并一键插入交底书正文。</div>
+                        </template>
+                        <div class="figures-grid">
+                          <template x-for="(fig, fidx) in (patent.figures || [])" :key="fig.filename">
+                            <div class="fig-card">
+                              <div class="fig-thumb" @click="lightboxFigureUrl = '/api/patents/figures/' + encodeURIComponent(fig.filename)">
+                                <img :src="'/api/patents/figures/' + encodeURIComponent(fig.filename) + '?v=' + figureCacheBust" :alt="fig.caption" />
+                              </div>
+                              <div class="fig-meta">
+                                <div class="fig-head-row">
+                                  <strong x-text="'图' + fig.fig_no"></strong>
+                                  <span class="fig-status-pill" :class="fig.referenced ? 'ok' : 'warn'" x-text="fig.referenced ? '已插入正文' : '未插入'"></span>
+                                </div>
+                                <input type="text" class="fig-caption-input" :value="fig.caption" @change="updateFigureCaption(fig.filename, $event.target.value)" />
+                                <div class="fig-actions">
+                                  <button class="mini-icon-btn" :disabled="fidx === 0" @click="movePatentFigure(fidx, -1)" title="前移排序">↑</button>
+                                  <button class="mini-icon-btn" :disabled="fidx === (patent.figures || []).length - 1" @click="movePatentFigure(fidx, 1)" title="后移排序">↓</button>
+                                  <button class="btn btn-mint btn-sm" @click="insertFigureToDoc(fig)">插入正文</button>
+                                  <button class="btn btn-soft btn-sm" @click="copyFigureMdSnippet(fig)">复制</button>
+                                  <button class="mini-icon-btn" @click="deletePatentFigure(fig)" title="删除附图">✕</button>
+                                </div>
+                              </div>
+                            </div>
+                          </template>
                         </div>
-                      </template>
-                      <div class="numeral-list">
-                        <template x-for="(item, idx) in (patentMetaForm.reference_numerals || [])" :key="idx">
-                          <div class="numeral-row">
-                            <input type="text" style="width:90px;" x-model="item.code" placeholder="101" />
-                            <input type="text" style="flex:1;" x-model="item.name" placeholder="对应部件或模块名称" />
-                            <span class="char-badge" :class="numeralStatusClass(item.code)" x-text="numeralStatusText(item.code)"></span>
-                            <button class="mini-icon-btn" @click="removeReferenceNumeral(idx)">✕</button>
+                      </div>
+                    </template>
+
+                    <!-- Sub-tab 2: Reference Numerals -->
+                    <template x-if="patentAssetTab === 'numerals'">
+                      <div class="numeral-panel">
+                        <div class="toolchain-header">
+                          <div style="display:flex;align-items:center;gap:6px;">
+                            <span>附图标记字典</span>
+                            <span class="help-tip help-tip-left">
+                              <button type="button" class="help-tip-icon" aria-label="标号核查说明">?</button>
+                              <span class="help-tip-bubble">登记「标号-部件名称」（如 101-实体链接模块），系统自动对比交底书与导出 Word 正文，标出遗漏或称谓不一致的标号。</span>
+                            </span>
+                          </div>
+                          <button class="btn btn-indigo btn-sm" @click="addReferenceNumeral()">+ 添加标号</button>
+                        </div>
+                        <template x-if="(patent.numeral_check?.undeclared || []).length > 0">
+                          <div class="undeclared-bar">
+                            <span>正文中发现未登记标号：</span>
+                            <template x-for="uc in patent.numeral_check.undeclared" :key="uc">
+                              <button class="snapshot-op-btn" @click="adoptUndeclaredNumeral(uc)" x-text="'+ 收录 ' + uc"></button>
+                            </template>
+                          </div>
+                        </template>
+                        <div class="numeral-list">
+                          <template x-for="(item, idx) in (patentMetaForm.reference_numerals || [])" :key="idx">
+                            <div class="numeral-row">
+                              <input type="text" style="width:86px;" x-model="item.code" placeholder="101" />
+                              <input type="text" style="flex:1;" x-model="item.name" placeholder="对应部件或模块名称" />
+                              <span class="char-badge" :class="numeralStatusClass(item.code)" x-text="numeralStatusText(item.code)"></span>
+                              <button class="btn btn-soft btn-sm" @click="insertNumeralToDoc(item)" title="插入到交底书选定章节">插入</button>
+                              <button class="mini-icon-btn" @click="removeReferenceNumeral(idx)">✕</button>
+                            </div>
+                          </template>
+                        </div>
+                        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+                          <button class="btn btn-mint btn-sm" @click="savePatentMeta()">保存标号并核查</button>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- Sub-tab 3: Patent Tables -->
+                    <template x-if="patentAssetTab === 'tables'">
+                      <div style="display:flex;flex-direction:column;gap:12px;">
+                        <div class="table-template-bar">
+                          <button class="btn btn-indigo btn-sm" @click="addPatentTable('blank')">+ 空白表格</button>
+                          <button class="btn btn-soft btn-sm" @click="addPatentTable('prior_art')">+ 现有技术对比表</button>
+                          <button class="btn btn-soft btn-sm" @click="addPatentTable('ablation')">+ 实验对比表</button>
+                          <button class="btn btn-soft btn-sm" @click="addPatentTable('module')">+ 模块功能表</button>
+                        </div>
+
+                        <template x-if="(patentMetaForm.tables || []).length === 0">
+                          <div class="empty-hint">暂无表格，点击上方模板即可创建可编辑表格并一键插入交底书正文（导出 Word 时自动转为规范表格）。</div>
+                        </template>
+
+                        <template x-for="(tbl, tidx) in (patentMetaForm.tables || [])" :key="tbl.id || tidx">
+                          <div class="table-card">
+                            <div class="table-card-head">
+                              <input type="text" class="table-title-input" x-model="tbl.title" placeholder="表格标题（例如：表1 技术效果对比）" />
+                              <div class="viewer-controls">
+                                <button class="btn btn-soft btn-sm" @click="addTableRow(tbl)">+ 加行</button>
+                                <button class="btn btn-soft btn-sm" @click="addTableCol(tbl)">+ 加列</button>
+                                <button class="btn btn-mint btn-sm" @click="insertTableToDoc(tbl)">插入交底书</button>
+                                <button class="btn btn-soft btn-sm" @click="copyTableMarkdown(tbl)">复制 MD</button>
+                                <button class="mini-icon-btn" @click="removePatentTable(tidx)" title="删除表格">✕</button>
+                              </div>
+                            </div>
+                            <div class="table-grid-wrap">
+                              <table class="patent-table-grid">
+                                <thead>
+                                  <tr>
+                                    <template x-for="(h, cidx) in tbl.headers" :key="'h:' + cidx">
+                                      <th>
+                                        <div style="display:flex;align-items:center;gap:2px;">
+                                          <input type="text" x-model="tbl.headers[cidx]" />
+                                          <button class="mini-icon-btn" x-show="tbl.headers.length > 1" @click="removeTableCol(tbl, cidx)" title="删除此列">✕</button>
+                                        </div>
+                                      </th>
+                                    </template>
+                                    <th style="width:34px;"></th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  <template x-for="(row, ridx) in tbl.rows" :key="'r:' + ridx">
+                                    <tr>
+                                      <template x-for="(cell, cidx) in row" :key="'c:' + cidx">
+                                        <td><input type="text" x-model="tbl.rows[ridx][cidx]" /></td>
+                                      </template>
+                                      <td style="text-align:center;">
+                                        <button class="mini-icon-btn" x-show="tbl.rows.length > 1" @click="removeTableRow(tbl, ridx)" title="删除此行">✕</button>
+                                      </td>
+                                    </tr>
+                                  </template>
+                                </tbody>
+                              </table>
+                            </div>
                           </div>
                         </template>
                       </div>
-                      <div style="display:flex;justify-content:flex-end;margin-top:8px;">
-                        <button class="btn btn-mint btn-sm" @click="savePatentMeta()">保存标号字典并重新核查</button>
-                      </div>
-                    </div>
+                    </template>
                   </div>
                 </div>
               </template>
@@ -1094,19 +1263,30 @@
                 <div class="patent-pane">
                   <div class="viewer-header">
                     <div class="viewer-title-group">
-                      <span class="viewer-title">专利生命周期、年费推算与桌面定时提醒</span>
-                      <span class="viewer-sub" x-text="patent.schedule?.protection_end_date ? ('保护期届满日: ' + patent.schedule.protection_end_date) : '填写申请日与授权日后自动推算 CNIPA 年费节点'"></span>
+                      <span class="viewer-title">生命周期与年费时间轴</span>
+                      <span class="help-tip help-tip-left">
+                        <button type="button" class="help-tip-icon" aria-label="时间轴说明">?</button>
+                        <span class="help-tip-bubble">登记申请日、授权公告日与费减比例后自动推算 CNIPA 各年度年费、6个月滞纳期与保护期届满日；也可统一管理多件专利的提醒开关。</span>
+                      </span>
+                      <span class="role-chip" x-show="patent.schedule?.protection_end_date" x-text="'届满: ' + patent.schedule.protection_end_date"></span>
                     </div>
                     <div class="viewer-controls">
-                      <button class="btn btn-soft btn-sm" @click="testPatentReminder(false)">测试桌面气泡提醒</button>
-                      <button class="btn btn-indigo btn-sm" @click="savePatentMeta()">保存专利信息</button>
+                      <button class="btn btn-soft btn-sm" @click="openAllPatentRemindersModal()">📋 管理所有专利提醒</button>
+                      <button class="btn btn-soft btn-sm" @click="testPatentReminder(false)">测试桌面气泡</button>
+                      <button class="btn btn-indigo btn-sm" @click="savePatentMeta()">保存信息</button>
                     </div>
                   </div>
 
                   <div class="patent-scroll-area">
                     <div class="meta-card-box">
                       <div class="toolchain-header">
-                        <span>当前专利生命周期阶段（点击直接切换并自动保存）</span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span>生命周期阶段</span>
+                          <span class="help-tip help-tip-left">
+                            <button type="button" class="help-tip-icon" aria-label="阶段说明">?</button>
+                            <span class="help-tip-bubble">点击下方任意阶段按钮会立即自动保存，并同步更新左侧项目栏状态与年费推算。</span>
+                          </span>
+                        </div>
                         <span class="role-chip" x-text="patentStageLabel(patentMetaForm.stage)"></span>
                       </div>
                       <div class="stage-stepper">
@@ -1165,8 +1345,14 @@
 
                     <div class="meta-card-box">
                       <div class="toolchain-header">
-                        <span>年费缴费时间表与滞纳预警（按申请日周年推算）</span>
-                        <span class="sub-stat" x-text="patent.schedule?.current_year_index ? ('当前处于第 ' + patent.schedule.current_year_index + ' 年度') : '未填写申请日'"></span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span>年费缴费时间表</span>
+                          <span class="help-tip help-tip-left">
+                            <button type="button" class="help-tip-icon" aria-label="年费推算说明">?</button>
+                            <span class="help-tip-bubble">依据专利法按「申请日」周年推算各年度 CNIPA 年费、减缴后参考金额以及 6 个月滞纳截止期。</span>
+                          </span>
+                        </div>
+                        <span class="sub-stat" x-text="patent.schedule?.current_year_index ? ('第 ' + patent.schedule.current_year_index + ' 年度') : '未填写申请日'"></span>
                       </div>
                       <template x-if="(patent.schedule?.fee_schedule || []).length === 0">
                         <div class="empty-hint" style="padding:10px;">填写「申请日」并将状态设为「授权维持」或填入「授权日」后，系统自动推算各年度 CNIPA 年费与滞纳截止期。</div>
@@ -1192,8 +1378,17 @@
 
                     <div class="meta-card-box">
                       <div class="toolchain-header">
-                        <span>自定义节点提醒（如 OA 答复 / 代理商补正截止日）</span>
-                        <button class="btn btn-soft btn-sm" @click="addCustomDeadline()">+ 添加节点</button>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span>自定义节点提醒</span>
+                          <span class="help-tip help-tip-left">
+                            <button type="button" class="help-tip-icon" aria-label="节点提醒说明">?</button>
+                            <span class="help-tip-bubble">可添加 OA 答复截止日、专利代理商补正期限等任意自定义日程，临近提前预警天数时自动触发通知。</span>
+                          </span>
+                        </div>
+                        <div class="viewer-controls">
+                          <button class="btn btn-soft btn-sm" @click="openAllPatentRemindersModal()">📋 管理全部专利</button>
+                          <button class="btn btn-soft btn-sm" @click="addCustomDeadline()">+ 添加节点</button>
+                        </div>
                       </div>
                       <template x-for="(dl, idx) in (patentMetaForm.custom_deadlines || [])" :key="dl.id || idx">
                         <div class="numeral-row">
@@ -1207,11 +1402,20 @@
 
                     <div class="meta-card-box">
                       <div class="toolchain-header">
-                        <span>Windows 每日自动提醒服务（免常驻后台，到期弹系统通知）</span>
-                        <label class="toggle-pill" :class="{ active: reminderForm.task_registered }">
-                          <input type="checkbox" :checked="reminderForm.task_registered" @change="toggleWindowsReminderTask($event.target.checked)" />
-                          <span x-text="reminderForm.task_registered ? '计划任务: 已开启' : '计划任务: 未开启'"></span>
-                        </label>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span>Windows 每日自动提醒服务</span>
+                          <span class="help-tip help-tip-left">
+                            <button type="button" class="help-tip-icon" aria-label="自动提醒说明">?</button>
+                            <span class="help-tip-bubble">通过 Windows 计划任务每日定时检查一次到期节点并弹出系统气泡，无需后台常驻占用内存。</span>
+                          </span>
+                        </div>
+                        <div class="viewer-controls">
+                          <button class="btn btn-soft btn-sm" @click="openAllPatentRemindersModal()">📋 管理所有专利</button>
+                          <label class="toggle-pill" :class="{ active: reminderForm.task_registered }">
+                            <input type="checkbox" :checked="reminderForm.task_registered" @change="toggleWindowsReminderTask($event.target.checked)" />
+                            <span x-text="reminderForm.task_registered ? '计划任务: 已开启' : '计划任务: 未开启'"></span>
+                          </label>
+                        </div>
                       </div>
                       <div class="form-grid">
                         <div class="form-field">
@@ -1828,18 +2032,30 @@
   <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showSnapshotModal" @click.self="showSnapshotModal = false">
     <div class="modal modal-sm">
       <div class="modal-header">
-        <h3>保存专利版本快照</h3>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <h3>保存专利里程碑快照</h3>
+          <span class="help-tip help-tip-left">
+            <button type="button" class="help-tip-icon" aria-label="版本快照说明">?</button>
+            <span class="help-tip-bubble">把当前目录的交底书、Word 文件和附图自动留档到本地历史节点，之后可在「版本 Diff」随时回溯比对，无需任何 Git 操作。</span>
+          </span>
+        </div>
         <button class="link-btn" @click="showSnapshotModal = false">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
           <div class="form-field form-full">
             <label>版本说明</label>
-            <input type="text" x-model="snapshotForm.message" placeholder="例如 吸纳王代理修改并导出 v2 交底书" />
+            <input type="text" x-model="snapshotForm.message" placeholder="例如：发给代理师前的定稿版本" />
           </div>
           <div class="form-field form-full">
-            <label>版本标签 Tag（选填，方便后续对比）</label>
-            <input type="text" x-model="snapshotForm.tag" placeholder="例如 v2-代理返稿" />
+            <label>里程碑标签（可点击快捷填入）</label>
+            <input type="text" x-model="snapshotForm.tag" placeholder="选填，例如：发代理定稿" />
+            <div class="milestone-tag-row">
+              <button type="button" class="chip" @click="snapshotForm.tag = '交底初稿'">交底初稿</button>
+              <button type="button" class="chip" @click="snapshotForm.tag = '发代理定稿'">发代理定稿</button>
+              <button type="button" class="chip" @click="snapshotForm.tag = '代理返稿'">代理返稿</button>
+              <button type="button" class="chip" @click="snapshotForm.tag = 'OA答复稿'">OA 答复稿</button>
+            </div>
           </div>
         </div>
       </div>
@@ -2090,11 +2306,20 @@
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <div class="meta-card-box">
           <div class="toolchain-header">
-            <span>Windows 每日自动提醒计划任务（免常驻后台）</span>
-            <label class="toggle-pill" :class="{ active: reminderForm.task_registered }">
-              <input type="checkbox" :checked="reminderForm.task_registered" @change="toggleWindowsReminderTask($event.target.checked)" />
-              <span x-text="reminderForm.task_registered ? '计划任务: 已开启' : '计划任务: 未开启'"></span>
-            </label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span>Windows 每日自动提醒计划任务</span>
+              <span class="help-tip help-tip-left">
+                <button type="button" class="help-tip-icon" aria-label="计划任务说明">?</button>
+                <span class="help-tip-bubble">每日按设定时间检查一次所有已开启提醒的专利项目，有即将到期的年费或自定义节点时弹出系统通知。</span>
+              </span>
+            </div>
+            <div class="viewer-controls">
+              <button class="btn btn-soft btn-sm" @click="openAllPatentRemindersModal()">📋 管理所有专利</button>
+              <label class="toggle-pill" :class="{ active: reminderForm.task_registered }">
+                <input type="checkbox" :checked="reminderForm.task_registered" @change="toggleWindowsReminderTask($event.target.checked)" />
+                <span x-text="reminderForm.task_registered ? '计划任务: 已开启' : '计划任务: 未开启'"></span>
+              </label>
+            </div>
           </div>
           <div class="form-grid">
             <div class="form-field">
@@ -2147,6 +2372,60 @@
         <button class="btn btn-soft" @click="testPatentReminder(false)">测试桌面气泡提醒</button>
         <button class="btn btn-indigo" @click="saveReminderSettings()">保存提醒配置</button>
         <button class="btn btn-soft" @click="showPatentSettingsModal = false">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Multi-Patent Reminders Manager Modal -->
+  <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showAllPatentRemindersModal" @click.self="showAllPatentRemindersModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <h3>管理所有专利项目提醒</h3>
+          <span class="help-tip help-tip-left">
+            <button type="button" class="help-tip-icon" aria-label="批量提醒管理说明">?</button>
+            <span class="help-tip-bubble">统一控制历史库中每件专利是否纳入到期提醒与顶部预警通知；静音后的专利保留年费记录但不弹窗打扰。</span>
+          </span>
+        </div>
+        <button class="link-btn" @click="showAllPatentRemindersModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="role-chip" x-text="'共 ' + allPatentReminders.length + ' 项专利工程'"></span>
+          <div class="viewer-controls">
+            <button class="btn btn-mint btn-sm" @click="setAllProjectReminders(true)">全部开启提醒</button>
+            <button class="btn btn-soft btn-sm" @click="setAllProjectReminders(false)">全部静音</button>
+          </div>
+        </div>
+
+        <template x-if="allPatentReminders.length === 0">
+          <div class="empty-hint">暂无登记的专利项目，先新建或导入一个专利即可在这里集中管理提醒状态。</div>
+        </template>
+
+        <div class="all-patents-list">
+          <template x-for="proj in allPatentReminders" :key="proj.path">
+            <div class="patent-rem-row">
+              <div class="patent-rem-info">
+                <div class="patent-rem-title" x-text="proj.name" :title="proj.path"></div>
+                <div class="patent-rem-meta">
+                  <span class="role-chip" x-text="patentTypeLabel(proj.patent_type) + ' · ' + patentStageLabel(proj.stage)"></span>
+                  <span x-show="proj.next_due_date" x-text="'下次年费: ' + proj.next_due_date + (proj.next_days_left !== null ? (proj.next_days_left < 0 ? (' (逾期 ' + (-proj.next_days_left) + ' 天)') : (' (剩 ' + proj.next_days_left + ' 天)')) : '')"></span>
+                  <span x-show="proj.active_alert_count > 0" class="fig-status-pill warn" x-text="proj.active_alert_count + ' 条待办预警'"></span>
+                </div>
+              </div>
+              <div class="patent-rem-ops">
+                <button class="btn btn-soft btn-sm" @click="jumpToProjectFromReminder(proj)">打开</button>
+                <label class="toggle-pill" :class="{ active: proj.reminder_enabled }">
+                  <input type="checkbox" :checked="proj.reminder_enabled" @change="toggleProjectReminder(proj)" />
+                  <span x-text="proj.reminder_enabled ? '提醒中' : '已静音'"></span>
+                </label>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-indigo" @click="showAllPatentRemindersModal = false">完成</button>
       </div>
     </div>
   </div>

@@ -256,8 +256,25 @@ function sidecarApp() {
     isRunningPatentDiff: false,
     toolbarCanScrollLeft: false,
     toolbarCanScrollRight: false,
+    globalLoading: true,
+    globalLoadingText: "正在加载 Rebuttal Sidecar...",
+    winMorphing: false,
+    _winMorphTimer: null,
+    _resizeSyncTimer: null,
+    patentAssetTab: "figures",
+    insertTargetSection: "",
+    showAllPatentRemindersModal: false,
+    allPatentReminders: [],
 
     async init() {
+      const bootTs = performance.now();
+      window.addEventListener("rs-win-state", (e) => {
+        const maxVal = Boolean(e?.detail?.maximized);
+        if (this.isWindowMaximized !== maxVal) {
+          this.isWindowMaximized = maxVal;
+          this.triggerWindowMorph();
+        }
+      });
       await this.loadSettings();
       if (this.activeWorkbench === "patent") {
         await this.loadPatentState();
@@ -291,7 +308,16 @@ function sidecarApp() {
       window.addEventListener("resize", () => {
         this.fitActiveTerminal();
         this.updateToolbarScrollState();
+        if (this.isDesktopShell) {
+          clearTimeout(this._resizeSyncTimer);
+          this._resizeSyncTimer = setTimeout(() => this.syncDesktopShellState(), 110);
+        }
       });
+      const elapsed = performance.now() - bootTs;
+      const waitMs = Math.max(0, 260 - elapsed);
+      setTimeout(() => {
+        this.globalLoading = false;
+      }, waitMs);
     },
 
     updateToolbarScrollState() {
@@ -317,11 +343,23 @@ function sidecarApp() {
       }
     },
 
+    triggerWindowMorph() {
+      if (this._winMorphTimer) clearTimeout(this._winMorphTimer);
+      this.winMorphing = true;
+      this._winMorphTimer = setTimeout(() => {
+        this.winMorphing = false;
+      }, 200);
+    },
+
     async syncDesktopShellState() {
       if (this.isDesktopShell && window.pywebview?.api?.get_state) {
         try {
           const st = await window.pywebview.api.get_state();
-          this.isWindowMaximized = Boolean(st?.maximized);
+          const next = Boolean(st?.maximized);
+          if (this.isWindowMaximized !== next) {
+            this.isWindowMaximized = next;
+            this.triggerWindowMorph();
+          }
         } catch {
           // Ignore before bridge initialization completes.
         }
@@ -335,7 +373,10 @@ function sidecarApp() {
     async toggleMaximizeWindow() {
       const res = await window.pywebview?.api?.toggle_maximize?.();
       if (res && typeof res.maximized === "boolean") {
-        this.isWindowMaximized = res.maximized;
+        if (this.isWindowMaximized !== res.maximized) {
+          this.isWindowMaximized = res.maximized;
+          this.triggerWindowMorph();
+        }
       }
     },
 
@@ -1450,12 +1491,23 @@ function sidecarApp() {
     // ---------------- Patent Management Workbench Methods ----------------
 
     async switchWorkbench(wb) {
-      this.activeWorkbench = wb;
-      await apiJson("/api/workbench", { method: "PUT", body: JSON.stringify({ workbench: wb }) });
-      if (wb === "patent") {
-        await this.loadPatentState();
+      if (this.activeWorkbench === wb) return;
+      this.globalLoadingText = wb === "patent" ? "正在切换至专利管理..." : "正在切换至论文返修...";
+      this.globalLoading = true;
+      const t0 = performance.now();
+      try {
+        this.activeWorkbench = wb;
+        await apiJson("/api/workbench", { method: "PUT", body: JSON.stringify({ workbench: wb }) });
+        if (wb === "patent") {
+          await this.loadPatentState();
+        }
+        this.$nextTick(() => this.updateToolbarScrollState());
+      } finally {
+        const waitMs = Math.max(0, 260 - (performance.now() - t0));
+        setTimeout(() => {
+          this.globalLoading = false;
+        }, waitMs);
       }
-      this.$nextTick(() => this.updateToolbarScrollState());
     },
 
     async jumpToPatentAlert(alert) {
@@ -1531,6 +1583,9 @@ function sidecarApp() {
     applyPatentState(st) {
       this.patent = st;
       this.patentAlerts = st.alerts || [];
+      if (Array.isArray(st.headings) && st.headings.length > 0 && !st.headings.includes(this.insertTargetSection)) {
+        this.insertTargetSection = st.headings[0];
+      }
       this.patentMetaForm = JSON.parse(
         JSON.stringify({
           title: "",
@@ -1544,6 +1599,7 @@ function sidecarApp() {
           fee_reduction: 0,
           figures: [],
           reference_numerals: [],
+          tables: [],
           fee_payments: [],
           custom_deadlines: [],
           ...(st.meta || {}),
@@ -1741,6 +1797,34 @@ function sidecarApp() {
       }
     },
 
+    formatSnapshotOption(s) {
+      if (!s) return "";
+      const tagStr = Array.isArray(s.tags) && s.tags.length > 0 ? `[${s.tags.join(", ")}] ` : "";
+      const msg = String(s.subject || "").replace(/^export:\s*/i, "").slice(0, 26);
+      return `${tagStr}${s.date || ""} · ${msg}`;
+    },
+
+    async swapPatentDiffSides() {
+      const f = this.patentDiffForm;
+      this.patentDiffForm = {
+        left_rel: f.right_rel,
+        left_rev: f.right_rev,
+        right_rel: f.left_rel,
+        right_rev: f.left_rev,
+      };
+      await this.runPatentDiff();
+    },
+
+    async setDiffLeftSnapshot(s) {
+      this.patentDiffForm.left_rev = s ? s.ref : "";
+      await this.runPatentDiff();
+    },
+
+    async setDiffRightSnapshot(s) {
+      this.patentDiffForm.right_rev = s ? s.ref : "";
+      await this.runPatentDiff();
+    },
+
     openSnapshotModal() {
       this.snapshotForm = { message: "", tag: "" };
       this.showSnapshotModal = true;
@@ -1798,6 +1882,197 @@ function sidecarApp() {
 
     copyFigureMdSnippet(fig) {
       this.copyAiPrompt(`![${fig.caption}](figures/${fig.filename})`, `fig_${fig.filename}`);
+    },
+
+    async insertSnippetToDisclosure(snippet, toastMsg = "已插入交底书正文") {
+      try {
+        const res = await apiJson("/api/patents/insert-snippet", {
+          method: "POST",
+          body: JSON.stringify({ snippet, section_heading: this.insertTargetSection || "" }),
+        });
+        if (res.state) this.applyPatentState(res.state);
+        if (this.patentDocRel === "disclosure.md" && res.document) {
+          this.patentDoc = res.document;
+        }
+        this.showToast(toastMsg);
+      } catch (err) {
+        this.showToast(`插入失败: ${err.message}`);
+      }
+    },
+
+    async insertFigureToDoc(fig) {
+      const snip = `![${fig.caption}](figures/${fig.filename})`;
+      await this.insertSnippetToDisclosure(snip, `已将「图${fig.fig_no}」插入交底书`);
+    },
+
+    async movePatentFigure(idx, delta) {
+      const figs = (this.patent.figures || []).map((f) => ({ filename: f.filename, caption: f.caption }));
+      const next = idx + delta;
+      if (next < 0 || next >= figs.length) return;
+      [figs[idx], figs[next]] = [figs[next], figs[idx]];
+      this.patentMetaForm.figures = figs;
+      await this.savePatentMeta();
+    },
+
+    deletePatentFigure(fig) {
+      this.askConfirm({
+        title: "删除说明书附图",
+        message: `确认从磁盘永久删除附图「${fig.filename}」？`,
+        confirmText: "确认删除",
+        onConfirm: async () => {
+          const res = await apiJson(`/api/patents/figures/${encodeURIComponent(fig.filename)}`, { method: "DELETE" });
+          if (res.state) this.applyPatentState(res.state);
+          this.figureCacheBust += 1;
+          this.showToast(`已删除附图 ${fig.filename}`);
+        },
+      });
+    },
+
+    async adoptUndeclaredNumeral(code) {
+      if (!Array.isArray(this.patentMetaForm.reference_numerals)) this.patentMetaForm.reference_numerals = [];
+      if (!this.patentMetaForm.reference_numerals.some((x) => x.code === code)) {
+        this.patentMetaForm.reference_numerals.push({ code, name: `部件${code}` });
+        await this.savePatentMeta();
+      }
+    },
+
+    async insertNumeralToDoc(item) {
+      if (!item?.code || !item?.name) return;
+      await this.insertSnippetToDisclosure(`${item.name}（${item.code}）`, `已插入「${item.name}（${item.code}）」`);
+    },
+
+    addPatentTable(kind = "blank") {
+      if (!Array.isArray(this.patentMetaForm.tables)) this.patentMetaForm.tables = [];
+      const presets = {
+        prior_art: {
+          title: "表1 本发明与现有技术方案对比表",
+          headers: ["对比维度", "现有技术", "本发明方案", "技术效果"],
+          rows: [
+            ["核心机制", "静态规则/人工处理", "自适应动态优化", "准确率与效率提升"],
+            ["资源开销", "较高", "可控低开销", "降低部署成本"],
+          ],
+        },
+        ablation: {
+          title: "表2 关键模块性能对比实验数据表",
+          headers: ["实验组别", "准确率 (%)", "平均耗时 (ms)", "结论说明"],
+          rows: [
+            ["基线方法", "82.4", "145", "基准性能"],
+            ["本发明完整方案", "94.1", "48", "显著优于基线"],
+          ],
+        },
+        module: {
+          title: "表3 核心系统模块与附图标记对应表",
+          headers: ["附图标记", "模块名称", "核心功能说明"],
+          rows: [
+            ["101", "数据采集模块", "获取并预处理原始输入数据"],
+            ["102", "核心处理模块", "执行特征提取与计算决策"],
+          ],
+        },
+        blank: {
+          title: `表${this.patentMetaForm.tables.length + 1} 技术参数对比表`,
+          headers: ["项目", "说明", "备注"],
+          rows: [
+            ["参数1", "", ""],
+            ["参数2", "", ""],
+          ],
+        },
+      };
+      const tpl = presets[kind] || presets.blank;
+      this.patentMetaForm.tables.push({
+        id: "TBL-" + Date.now(),
+        title: tpl.title,
+        headers: [...tpl.headers],
+        rows: tpl.rows.map((r) => [...r]),
+      });
+    },
+
+    removePatentTable(idx) {
+      this.patentMetaForm.tables.splice(idx, 1);
+    },
+
+    addTableRow(tbl) {
+      tbl.rows.push(Array(tbl.headers.length).fill(""));
+    },
+
+    removeTableRow(tbl, ridx) {
+      if (tbl.rows.length > 1) tbl.rows.splice(ridx, 1);
+    },
+
+    addTableCol(tbl) {
+      tbl.headers.push(`列${tbl.headers.length + 1}`);
+      tbl.rows.forEach((r) => r.push(""));
+    },
+
+    removeTableCol(tbl, cidx) {
+      if (tbl.headers.length <= 1) return;
+      tbl.headers.splice(cidx, 1);
+      tbl.rows.forEach((r) => r.splice(cidx, 1));
+    },
+
+    tableToMarkdown(tbl) {
+      const esc = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+      const head = "| " + tbl.headers.map(esc).join(" | ") + " |";
+      const sep = "| " + tbl.headers.map(() => "---").join(" | ") + " |";
+      const body = tbl.rows.map((r) => "| " + tbl.headers.map((_, i) => esc(r[i] ?? "")).join(" | ") + " |").join("\n");
+      const titleLine = tbl.title ? `**${tbl.title}**\n\n` : "";
+      return `${titleLine}${head}\n${sep}\n${body}`;
+    },
+
+    async insertTableToDoc(tbl) {
+      await this.savePatentMeta();
+      await this.insertSnippetToDisclosure(this.tableToMarkdown(tbl), `已将「${tbl.title || "表格"}」插入交底书（导出 Word 时自动转为规范表格）`);
+    },
+
+    copyTableMarkdown(tbl) {
+      this.copyAiPrompt(this.tableToMarkdown(tbl), `tbl_${tbl.id}`);
+    },
+
+    async openAllPatentRemindersModal() {
+      try {
+        const res = await apiJson("/api/patents/reminders/projects");
+        this.allPatentReminders = res.projects || [];
+        this.showAllPatentRemindersModal = true;
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    async toggleProjectReminder(proj) {
+      try {
+        const res = await apiJson("/api/patents/reminders/projects", {
+          method: "PUT",
+          body: JSON.stringify({ path: proj.path, reminder_enabled: !proj.reminder_enabled }),
+        });
+        this.allPatentReminders = res.projects || [];
+        this.patentAlerts = res.alerts || [];
+        if (this.patent) this.patent.patent_history = res.patent_history || [];
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    async setAllProjectReminders(flag) {
+      try {
+        const res = await apiJson("/api/patents/reminders/projects", {
+          method: "PUT",
+          body: JSON.stringify({ all_enabled: flag }),
+        });
+        this.allPatentReminders = res.projects || [];
+        this.patentAlerts = res.alerts || [];
+        if (this.patent) this.patent.patent_history = res.patent_history || [];
+        this.showToast(flag ? "已开启全部专利提醒" : "已静音全部专利提醒");
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    async jumpToProjectFromReminder(proj) {
+      this.showAllPatentRemindersModal = false;
+      this.showPatentSettingsModal = false;
+      this.activeWorkbench = "patent";
+      await apiJson("/api/workbench", { method: "PUT", body: JSON.stringify({ workbench: "patent" }) });
+      await this.openPatentPath(proj.path);
+      this.patentMainTab = "timeline";
     },
 
     addReferenceNumeral() {
