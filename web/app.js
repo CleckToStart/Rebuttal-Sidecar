@@ -1,7 +1,11 @@
 import Alpine from "/vendor/alpine.esm.min.js";
 
 let _pdfjsPromise = null;
+let _pdfWorker = null;
+const _activePdfDocs = new Set();
+let _xtermLoadPromise = null;
 const _termInstances = new Map();
+
 async function getPdfJs() {
   if (!_pdfjsPromise) {
     _pdfjsPromise = import("/pdfjs/pdf.min.mjs").then((lib) => {
@@ -10,6 +14,52 @@ async function getPdfJs() {
     });
   }
   return _pdfjsPromise;
+}
+
+function getOrCreatePdfWorker(pdfjsLib) {
+  if (!_pdfWorker && typeof pdfjsLib?.PDFWorker === "function") {
+    _pdfWorker = new pdfjsLib.PDFWorker({ name: "sidecar-pdf-worker" });
+  }
+  return _pdfWorker || undefined;
+}
+
+function _loadScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[data-lazy-src="${src}"]`);
+    if (existing && existing.dataset.loaded === "1") {
+      resolve();
+      return;
+    }
+    const s = document.createElement("script");
+    s.src = src;
+    s.dataset.lazySrc = src;
+    s.onload = () => {
+      s.dataset.loaded = "1";
+      resolve();
+    };
+    s.onerror = () => reject(new Error(`加载 ${src} 失败`));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureXtermLoaded() {
+  if (window.Terminal && window.FitAddon?.FitAddon) return;
+  if (!_xtermLoadPromise) {
+    _xtermLoadPromise = (async () => {
+      if (!document.querySelector('link[href="/vendor/xterm/xterm.css"]')) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "/vendor/xterm/xterm.css";
+        document.head.appendChild(link);
+      }
+      await _loadScriptOnce("/vendor/xterm/xterm.js");
+      await _loadScriptOnce("/vendor/xterm/addon-fit.js");
+    })().catch((err) => {
+      _xtermLoadPromise = null;
+      throw err;
+    });
+  }
+  return _xtermLoadPromise;
 }
 
 const STATUS_CYCLE = ["pending", "agent_done", "verified"];
@@ -269,11 +319,19 @@ function sidecarApp() {
     async init() {
       const bootTs = performance.now();
       window.addEventListener("rs-win-state", (e) => {
-        const maxVal = Boolean(e?.detail?.maximized);
-        if (this.isWindowMaximized !== maxVal) {
-          this.isWindowMaximized = maxVal;
-          this.triggerWindowMorph();
+        if (e?.detail && typeof e.detail.maximized === "boolean") {
+          const maxVal = Boolean(e.detail.maximized);
+          if (this.isWindowMaximized !== maxVal) {
+            this.isWindowMaximized = maxVal;
+            this.triggerWindowMorph();
+          }
         }
+        if (e?.detail && typeof e.detail.minimized === "boolean") {
+          this._handlePageVisibilityOrMinimize(Boolean(e.detail.minimized));
+        }
+      });
+      document.addEventListener("visibilitychange", () => {
+        this._handlePageVisibilityOrMinimize(document.hidden);
       });
       await this.loadSettings();
       if (this.activeWorkbench === "patent") {
@@ -1388,9 +1446,13 @@ function sidecarApp() {
     },
 
     async renderPdfInto(url, container, token, updateCounter) {
+      let doc = null;
       try {
+        this._pdfReleased = false;
         const pdfjsLib = await getPdfJs();
-        const doc = await pdfjsLib.getDocument({ url, isEvalSupported: false }).promise;
+        const worker = getOrCreatePdfWorker(pdfjsLib);
+        doc = await pdfjsLib.getDocument({ url, worker, isEvalSupported: false }).promise;
+        _activePdfDocs.add(doc);
         if (token !== this._renderToken) return;
         if (updateCounter) {
           this.totalPages = doc.numPages;
@@ -1418,6 +1480,7 @@ function sidecarApp() {
           const ctx = canvas.getContext("2d");
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           await page.render({ canvasContext: ctx, viewport }).promise;
+          page.cleanup?.();
           frag.appendChild(canvas);
         }
         if (token === this._renderToken) {
@@ -1427,6 +1490,72 @@ function sidecarApp() {
       } catch (err) {
         if (token === this._renderToken) {
           container.innerHTML = `<div class="empty-hint">PDF 渲染失败: ${err.message}</div>`;
+        }
+      } finally {
+        if (doc) {
+          _activePdfDocs.delete(doc);
+          doc.destroy?.().catch(() => {});
+        }
+      }
+    },
+
+    releasePdfResources() {
+      this._pdfReleased = true;
+      for (const doc of Array.from(_activePdfDocs)) {
+        _activePdfDocs.delete(doc);
+        doc.destroy?.().catch(() => {});
+      }
+      for (const id of ["single-pdf-container", "split-clean-container", "split-diff-container", "companion-pdf-container"]) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.querySelectorAll("canvas").forEach((c) => {
+          c.width = 0;
+          c.height = 0;
+        });
+        el.innerHTML = "";
+      }
+      if (_pdfWorker) {
+        try {
+          _pdfWorker._webWorker?.terminate?.();
+          _pdfWorker.destroy?.();
+        } catch {
+          // Ignore worker cleanup errors.
+        }
+        _pdfWorker = null;
+      }
+    },
+
+    _schedulePdfRelease(delayMs) {
+      if (this._pdfReleaseTimer) clearTimeout(this._pdfReleaseTimer);
+      this._pdfReleaseTimer = setTimeout(() => {
+        this._pdfReleaseTimer = null;
+        this.releasePdfResources();
+      }, delayMs);
+    },
+
+    _cancelPdfRelease() {
+      if (this._pdfReleaseTimer) {
+        clearTimeout(this._pdfReleaseTimer);
+        this._pdfReleaseTimer = null;
+      }
+    },
+
+    _handlePageVisibilityOrMinimize(hiddenOrMinimized) {
+      const visible = !hiddenOrMinimized && !document.hidden;
+      fetch("/api/lifecycle/visibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visible }),
+        keepalive: true,
+      }).catch(() => {});
+      if (!visible) {
+        this._schedulePdfRelease(15000);
+        this._scheduleXtermIdleDispose(30000);
+      } else {
+        this._cancelPdfRelease();
+        this._cancelXtermIdleDispose();
+        if (this._pdfReleased && this.activeWorkbench === "paper" && this.activeManuscript) {
+          this.renderPdf(true);
         }
       }
     },
@@ -1499,7 +1628,13 @@ function sidecarApp() {
         this.activeWorkbench = wb;
         await apiJson("/api/workbench", { method: "PUT", body: JSON.stringify({ workbench: wb }) });
         if (wb === "patent") {
+          this._schedulePdfRelease(10000);
           await this.loadPatentState();
+        } else {
+          this._cancelPdfRelease();
+          if (this._pdfReleased && this.activeManuscript) {
+            this.$nextTick(() => this.renderPdf(true));
+          }
         }
         this.$nextTick(() => this.updateToolbarScrollState());
       } finally {
@@ -2495,10 +2630,43 @@ function sidecarApp() {
       return this.patent?.patent_dir || "";
     },
 
+    _scheduleXtermIdleDispose(delayMs = 30000) {
+      if (this._termIdleTimer) clearTimeout(this._termIdleTimer);
+      this._termIdleTimer = setTimeout(() => {
+        this._termIdleTimer = null;
+        if (this.terminalOpen && !document.hidden) return;
+        for (const [sid, inst] of _termInstances.entries()) {
+          inst.es?.close();
+          inst.term?.dispose();
+          _termInstances.delete(sid);
+        }
+        if (this.$refs.terminalHost) {
+          this.$refs.terminalHost.innerHTML = "";
+        }
+      }, delayMs);
+    },
+
+    _cancelXtermIdleDispose() {
+      if (this._termIdleTimer) {
+        clearTimeout(this._termIdleTimer);
+        this._termIdleTimer = null;
+      }
+    },
+
     async toggleTerminal(force) {
       const next = typeof force === "boolean" ? force : !this.terminalOpen;
       this.terminalOpen = next;
-      if (!next) return;
+      if (!next) {
+        this._scheduleXtermIdleDispose(30000);
+        return;
+      }
+      this._cancelXtermIdleDispose();
+      try {
+        await ensureXtermLoaded();
+      } catch (err) {
+        this.showToast(`终端组件加载失败: ${err.message}`);
+        return;
+      }
       if (!this.terminalToken) {
         await this.initTerminalMeta();
       }
@@ -2546,6 +2714,8 @@ function sidecarApp() {
     },
 
     async createTerminalSession(options = {}) {
+      this._cancelXtermIdleDispose();
+      await ensureXtermLoaded();
       if (!this.terminalToken) {
         await this.initTerminalMeta();
       }
