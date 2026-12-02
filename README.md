@@ -16,6 +16,7 @@
 [核心特性](#-核心特性) ·
 [快速开始](#-快速开始) ·
 [MCP 与 AI 协同](#-mcp-与-ai-agent-协同) ·
+[内置 Agent Skill](#-内置-agent-skillresearch-docs-workflow) ·
 [系统架构](#-系统架构) ·
 [命令行与打包](#-命令行参数与打包) ·
 [开源协议](#-开源协议)
@@ -150,6 +151,32 @@ python -m venv .venv
 
 ---
 
+## 内置 Agent Skill（`research-docs-workflow`）
+
+仓库内置符合开源 [Agent Skills](https://agentskills.io/) 开放标准的科研文档规范技能 [`skills/research-docs-workflow/`](skills/research-docs-workflow/SKILL.md)，与 Rebuttal Sidecar 的工作区扫描、沙盒编译及 MCP 工具链深度对齐：
+
+- **三文档法（Three Core Docs）**：在 `docs/` 下严格收敛为 `master_design.md`（主文档：Why / How / Expected Outcomes）、`claims_ledger.md`（台账：创新点与实验证据映射）与 `todo.md`（待办：每轮实验/AI 对话追踪），并要求独立 Commit（禁用 `*_old.md` / `*_v2.md`）。
+- **多投稿隔离与轻量化构建**：按 `docs/manuscripts/<JournalAbbr>_manuscript/` 管理每次投稿（支持扁平化 `.tex`/`.bib` 与 `figures/` / `figure_edit/` / `datas/README.md`）；Rebuttal Sidecar 在扫描、监听与沙盒构建时会自动忽略 `latex_templates/`、`figure_edit/`（含 `.pptx`）与 `datas/`，避免误识别模板与重复拷贝大文件。
+- **内置模板资产**：[`skills/research-docs-workflow/assets/`](skills/research-docs-workflow/assets/) 提供可直接复用的 `master_design.md`、`claims_ledger.md`、`todo.md`、`datas_README.md` 与 `.gitignore` 片段。
+
+### 一键导入到 AI 编程助手
+
+支持 `npx skills` 或将 `skills/research-docs-workflow/` 复制到对应客户端的技能目录（详见 [`skills/README.md`](skills/README.md)）：
+
+```bash
+# 使用 Agent Skills CLI 一键安装
+npx skills add CleckToStart/Rebuttal-Sidecar
+```
+
+| 客户端 / Agent | 项目级目录 | 全局目录 |
+| :--- | :--- | :--- |
+| **Claude Code** | `.claude/skills/research-docs-workflow/` | `~/.claude/skills/research-docs-workflow/` |
+| **OpenAI Codex** | `.agents/skills/research-docs-workflow/` | `~/.agents/skills/research-docs-workflow/` |
+| **Cursor** | `.cursor/skills/research-docs-workflow/` | `~/.cursor/skills/research-docs-workflow/` |
+| **Antigravity / Gemini CLI** | `.gemini/antigravity/skills/research-docs-workflow/` | `~/.gemini/antigravity/skills/research-docs-workflow/` |
+
+---
+
 ## 系统架构
 
 ```mermaid
@@ -222,6 +249,7 @@ Rebuttal Sidecar/
 │   ├── proc_utils.py           # Windows Job Object 子进程树管理与安全子进程封装
 │   └── ...
 ├── web/                        # 零构建前端资源（Alpine.js + 原生 CSS + 懒加载 PDF.js / xterm.js）
+├── skills/                     # 开源标准 Agent Skills（research-docs-workflow 及配套模板）
 ├── installer/                  # Inno Setup 6 安装包脚本（含 AppUserModelID 与右键菜单）
 ├── tests/                      # Pytest 端到端集成测试与系统加固测试
 ├── build_nuitka.ps1            # Nuitka --standalone / --onefile 与安装包一键构建脚本

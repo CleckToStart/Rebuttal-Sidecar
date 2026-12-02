@@ -12,7 +12,7 @@ from watchdog.observers import Observer
 
 SOURCE_SUFFIXES = {".tex", ".bib", ".cls", ".sty", ".bst"}
 TODO_FILENAME = ".rebuttal_todo.json"
-IGNORED_DIR_PARTS = {".git", "__pycache__", "_sidecar_cache", "node_modules", ".venv"}
+IGNORED_DIR_PARTS = {".git", "__pycache__", "_sidecar_cache", "node_modules", ".venv", "latex_templates", "figure_edit", "datas"}
 
 
 def _fast_should_drop_manuscript(raw_path: str) -> bool:

@@ -1,0 +1,125 @@
+"""Regression tests for research-docs-workflow skill packaging and app alignment."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from diff_engine import _backfill_missing_assets, _sync_manuscript_to_build
+from scanner import scan_workspace
+from watcher import _fast_should_drop_manuscript
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_skill_package_follows_agent_skills_standard() -> None:
+    skill_dir = REPO_ROOT / "skills" / "research-docs-workflow"
+    skill_md = skill_dir / "SKILL.md"
+    assert skill_md.is_file(), "SKILL.md must exist at skills/research-docs-workflow/SKILL.md"
+
+    text = skill_md.read_text(encoding="utf-8")
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", text, flags=re.DOTALL)
+    assert m, "SKILL.md must start with YAML frontmatter delimited by ---"
+    frontmatter, body = m.group(1), m.group(2)
+
+    name_match = re.search(r"^name:\s*(.+)$", frontmatter, flags=re.MULTILINE)
+    desc_match = re.search(r"^description:\s*(.+)$", frontmatter, flags=re.MULTILINE)
+    assert name_match and name_match.group(1).strip() == "research-docs-workflow"
+    assert desc_match and 20 < len(desc_match.group(1).strip()) <= 1024
+    assert "Rebuttal-Sidecar" in body
+
+    for rel in (
+        "assets/master_design.md",
+        "assets/claims_ledger.md",
+        "assets/todo.md",
+        "assets/datas_README.md",
+        "assets/gitignore.snippet",
+    ):
+        assert (skill_dir / rel).is_file(), f"Missing skill asset: {rel}"
+
+
+def test_scan_workspace_ignores_latex_templates_and_detects_research_docs(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    manuscripts_dir = docs_dir / "manuscripts"
+    manuscripts_dir.mkdir(parents=True)
+
+    # Create 2 of the 3 core docs (leave todo.md absent to verify both states)
+    (docs_dir / "master_design.md").write_text("# Master Design\n", encoding="utf-8")
+    (docs_dir / "claims_ledger.md").write_text("# Claims Ledger\n", encoding="utf-8")
+
+    # Journal raw template folder WITHOUT .gitignore (must still be skipped!)
+    tpl_dir = manuscripts_dir / "latex_templates" / "elsevier_cas"
+    tpl_dir.mkdir(parents=True)
+    (manuscripts_dir / "latex_templates" / "sample.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}Template\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    # Real submission folder
+    ipm_dir = manuscripts_dir / "IPM_manuscript"
+    (ipm_dir / "figures").mkdir(parents=True)
+    (ipm_dir / "figure_edit").mkdir()
+    (ipm_dir / "datas").mkdir()
+    (ipm_dir / "datas" / "README.md").write_text("# Data Lineage\n", encoding="utf-8")
+    (ipm_dir / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}Real paper\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    result = scan_workspace(str(tmp_path))
+    assert [m["name"] for m in result["manuscripts"]] == ["IPM_manuscript"]
+
+    ms = result["manuscripts"][0]
+    assert ms["has_figure_edit"] is True
+    assert ms["has_datas_dir"] is True
+    assert ms["has_datas_readme"] is True
+
+    docs_map = {d["key"]: d for d in result["research_docs"]}
+    assert docs_map["master_design"]["exists"] is True
+    assert docs_map["claims_ledger"]["exists"] is True
+    assert docs_map["todo"]["exists"] is False
+
+
+def test_sync_and_backfill_skip_figure_edit_datas_and_pptx(tmp_path: Path) -> None:
+    src_dir = tmp_path / "IPM_manuscript"
+    (src_dir / "figures").mkdir(parents=True)
+    (src_dir / "figure_edit").mkdir()
+    (src_dir / "datas").mkdir()
+    (src_dir / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+    (src_dir / "refs.bib").write_text("@article{k, title={T}}\n", encoding="utf-8")
+    (src_dir / "figures" / "arch.pdf").write_bytes(b"%PDF-1.4")
+    (src_dir / "figure_edit" / "arch.pptx").write_bytes(b"PK-fake-pptx")
+    (src_dir / "figure_edit" / "arch.svg").write_text("<svg/>", encoding="utf-8")
+    (src_dir / "datas" / "raw.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (src_dir / "datas" / "README.md").write_text("# Lineage\n", encoding="utf-8")
+
+    build_dir = tmp_path / "build"
+    _sync_manuscript_to_build(src_dir, build_dir, entry_stem="main")
+
+    assert (build_dir / "main.tex").is_file()
+    assert (build_dir / "refs.bib").is_file()
+    assert (build_dir / "figures" / "arch.pdf").is_file()
+    assert not (build_dir / "figure_edit").exists()
+    assert not (build_dir / "datas").exists()
+
+    old_dir = tmp_path / "old"
+    (old_dir / "figures").mkdir(parents=True)
+    (old_dir / "figure_edit").mkdir()
+    (old_dir / "datas").mkdir()
+    (old_dir / "figures" / "legacy.pdf").write_bytes(b"%PDF-legacy")
+    (old_dir / "figure_edit" / "old.pptx").write_bytes(b"PK-old-pptx")
+    (old_dir / "datas" / "old.csv").write_text("x\n1\n", encoding="utf-8")
+
+    _backfill_missing_assets(old_dir, build_dir)
+    assert (build_dir / "figures" / "legacy.pdf").is_file()
+    assert not (build_dir / "figure_edit").exists()
+    assert not (build_dir / "datas").exists()
+
+
+def test_watcher_drops_latex_templates_figure_edit_and_datas(tmp_path: Path) -> None:
+    ms_root = tmp_path / "docs" / "manuscripts"
+    assert _fast_should_drop_manuscript(str(ms_root / "latex_templates" / "main.tex")) is True
+    assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / "figure_edit" / "fig1.pptx")) is True
+    assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / "datas" / "README.md")) is True
+    assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / "main.tex")) is False
+    assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / ".rebuttal_todo.json")) is False

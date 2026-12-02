@@ -630,6 +630,7 @@ class McpServer:
             "active_manuscript": name,
             "manuscripts": ws_payload.get("manuscripts", []),
             "baselines": baselines,
+            "research_docs": ws_payload.get("research_docs", []),
         }
 
     def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:

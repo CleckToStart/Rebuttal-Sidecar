@@ -1419,28 +1419,35 @@ function sidecarApp() {
 
     folderInitPrompt() {
       const root = this.workspace.project_root || "<你的科研项目根目录>";
-      return `请帮我将当前项目（${root}）中的 LaTeX 论文手稿整理/初始化为 Rebuttal Sidecar 标准目录结构，方便版本对比、返修与附属文档管理：
+      return `请按照 research-docs-workflow 规范，帮我将当前项目（${root}）初始化/整理为 Rebuttal Sidecar 标准科研文档与手稿目录结构（兼容三文档法、扁平化 LaTeX 布局、版本对比与返修管理）：
 
 1. 目录结构规范：
-   - docs/manuscripts/references.bib          （共享参考文献库）
-   - docs/manuscripts/_archive/<v1_submitted>/ （保存一版投稿时的原始手稿快照，作为 Diff 对比基准）
-   - docs/manuscripts/<manuscript_name>/       （当前活跃返修稿件）
-     ├── main.tex                              （主稿入口，含 \\documentclass）
-     ├── sections/*.tex                        （按章节拆分子文件并用 \\input{sections/...} 引入）
-     ├── figures/                              （图片与矢量 PDF 插图）
-     ├── title_page.tex                        （非正文附属文档：作者/单位/致谢/CRediT，含独立 \\documentclass）
-     ├── highlights.tex                        （非正文附属文档：投稿亮点，3~5 条且每条 ≤ 85 字符）
-     ├── cover_letter.tex                      （非正文附属文档：致编辑信）
-     └── .rebuttal_todo.json                   （返修意见跟踪文件）
-2. 迁移与安全约束：
-   - 对 Git 已跟踪文件优先使用 git mv 保留历史记录；
-   - 保证 main.tex 与各个附属 .tex 文件均可独立编译，且不要在 .gitignore 中屏蔽活跃稿件目录；
-   - 整理完成后汇报最终目录树。`;
+   - docs/
+     ├── master_design.md                      （主文档：Why 动机 / How 方法 / Expected Outcomes 目标）
+     ├── claims_ledger.md                      （台账：核心创新点与实验证据映射表）
+     ├── todo.md                               （待办：每轮实验/AI 对话后的结论与问题追踪）
+     └── manuscripts/
+         ├── latex_templates/                  （期刊官方原始 LaTeX 模板，默认写入 .gitignore）
+         ├── _archive/<v1_submitted>/          （可选：保存一版投稿快照，与 Git Tag/Commit 共同作为 Diff 基准）
+         └── <JournalAbbr>_manuscript/         （例如 IPM_manuscript/，每次投稿/转投独立目录，二次重投可用 _r2 后缀）
+             ├── main.tex                      （主稿入口，含 \\documentclass；建议将 .tex / .bib / .cls / .bst 扁平放于稿件根目录，也兼容已有 sections/*.tex）
+             ├── refs.bib                      （参考文献库）
+             ├── figures/                      （导出成品图：LaTeX 优先矢量 PDF，Word 期刊用 PNG/SVG）
+             ├── figure_edit/                  （可编辑源图 .pptx / .svg / .drawio，其中 .pptx 默认不入库）
+             ├── datas/                        （论文原始/处理后数据 + 必须附带 datas/README.md 说明数据来源与预处理链）
+             ├── title_page.tex                （可选附属文档：作者/单位/致谢/CRediT，含独立 \\documentclass）
+             ├── highlights.tex                （可选附属文档：投稿亮点，3~5 条且每条 ≤ 85 字符）
+             ├── cover_letter.tex              （可选附属文档：致编辑信）
+             └── .rebuttal_todo.json           （审稿意见跟踪与 Diff 锚点文件）
+2. .gitignore 与 Git 历史约束：
+   - 在根目录 .gitignore 中屏蔽 \`docs/manuscripts/latex_templates/\`、\`docs/manuscripts/**/figure_edit/*.pptx\` 以及 \`*.aux\`/\`*.log\`/\`*.synctex.gz\` 等 LaTeX 编译产物，切勿屏蔽活跃稿件目录；
+   - 严禁创建 \`*_old.md\`、\`*_v2.md\`、\`*_final.md\` 副本文件，历史版本统一依赖 Git；三文档变更请单独提交 Commit（如 \`docs: update claims ledger and todo\`）；
+   - 对 Git 已跟踪文件迁移优先使用 \`git mv\` 保留历史，保证 main.tex 与附属 .tex 均可独立编译，整理完成后汇报最终目录树。`;
     },
 
     companionsInitPrompt() {
       const msPath = this.activeManuscriptPath();
-      return `请读取当前稿件目录（${msPath}）下的 main.tex 及各 sections/*.tex，帮我生成/完善以下独立可编译的投稿附属文档（与主稿同级放置，Rebuttal Sidecar 左侧树会自动识别并支持单独编译与字数检查）：
+      return `请读取当前稿件目录（${msPath}）下的 main.tex 及同级/子目录 .tex 源码，帮我生成/完善以下独立可编译的投稿附属文档（与主稿同级放置，Rebuttal Sidecar 左侧树会自动识别并支持单独编译与字数检查）：
 
 1. ${msPath}\\title_page.tex（独立 \\documentclass）：
    - 包含完整论文标题、作者姓名、单位、通讯作者邮箱、Acknowledgments 与 CRediT Authorship Contribution Statement（便于双盲投稿时与匿名主稿分离）。

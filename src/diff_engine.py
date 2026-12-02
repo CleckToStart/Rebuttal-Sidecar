@@ -50,6 +50,7 @@ BUILD_ARTIFACT_SUFFIXES = {
     ".synctex",
 }
 ASSET_DIR_NAMES = {"figures", "figure", "figs", "images", "img", "assets", "plots"}
+NON_BUILD_DIR_NAMES = {"figure_edit", "datas", "latex_templates"}
 
 
 class CompileError(RuntimeError):
@@ -350,28 +351,30 @@ def _is_build_artifact(path: Path, entry_stem: str = "") -> bool:
 def _sync_manuscript_to_build(src_dir: Path, build_dir: Path, entry_stem: str = "") -> None:
     _clear_dir(build_dir)
     ignore_fn = shutil.ignore_patterns(
-        "*.aux", "*.log", "*.fls", "*.fdb_latexmk", "*.blg", "*.bcf", "*.tmp", "*.synctex.gz", "*.run.xml"
+        "*.aux", "*.log", "*.fls", "*.fdb_latexmk", "*.blg", "*.bcf", "*.tmp", "*.synctex.gz", "*.run.xml", "*.pptx"
     )
     for item in src_dir.iterdir():
         if item.name.startswith("."):
             continue
         dst = build_dir / item.name
         if item.is_dir():
+            if item.name.lower() in NON_BUILD_DIR_NAMES:
+                continue
             if item.name.lower() in ASSET_DIR_NAMES:
                 _link_or_copy_dir(item, dst)
             else:
                 shutil.copytree(item, dst, ignore=ignore_fn)
-        elif not _is_build_artifact(item, entry_stem):
+        elif not _is_build_artifact(item, entry_stem) and item.suffix.lower() != ".pptx":
             shutil.copy2(item, dst)
 
 
 def _backfill_missing_assets(old_dir: Path, build_diff: Path) -> None:
     """Copy assets present in historical baseline but removed/renamed in working tree."""
     for src in old_dir.rglob("*"):
-        if not src.is_file() or src.suffix.lower() == ".tex" or _is_build_artifact(src):
+        if not src.is_file() or src.suffix.lower() in {".tex", ".pptx"} or _is_build_artifact(src):
             continue
         rel = src.relative_to(old_dir)
-        if any(part.startswith(".") for part in rel.parts):
+        if any(part.startswith(".") or part.lower() in NON_BUILD_DIR_NAMES for part in rel.parts):
             continue
         dst = build_diff / rel
         if not dst.exists():
@@ -442,9 +445,9 @@ def _safe_extract_tar(tar_bytes: bytes, dest_dir: Path) -> None:
 
 _ROOT_TEX_EXTS = {".tex", ".bib", ".bst", ".cls", ".sty", ".txt", ".csv"}
 _NON_MANUSCRIPT_ROOT_DIRS = {
-    "src", "lib", "app", "tests", "test", "data", "datasets", "checkpoints", "models",
+    "src", "lib", "app", "tests", "test", "data", "datas", "datasets", "checkpoints", "models",
     "scripts", "notebooks", "node_modules", "experiments", "results", "outputs",
-    "configs", "third_party", "vendor", ".github", ".vscode",
+    "configs", "third_party", "vendor", ".github", ".vscode", "figure_edit", "latex_templates",
 }
 
 
@@ -1469,6 +1472,8 @@ def build_annotated_diff_pdf(
             continue
         dst = tagged_dir / item.name
         if item.is_dir():
+            if item.name.lower() in NON_BUILD_DIR_NAMES:
+                continue
             if item.name.lower() in ASSET_DIR_NAMES:
                 _link_or_copy_dir(item, dst)
             else:

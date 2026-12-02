@@ -79,6 +79,31 @@ COMPANION_ROLES = (
 )
 COMPANION_TEXT_KEYWORDS = ("title", "highlight", "cover", "response", "rebuttal", "declaration", "credit", "author", "abstract")
 GENERIC_DIR_TOKENS = {"main", "paper", "doc", "docs", "manuscript", "manuscripts", "tex"}
+IGNORED_MANUSCRIPT_DIRS = {"latex_templates", "templates"}
+RESEARCH_CORE_DOCS = (
+    ("master_design", "主文档 (Master Design)", "master_design.md"),
+    ("claims_ledger", "台账 (Claims Ledger)", "claims_ledger.md"),
+    ("todo", "待办 (Iteration TODO)", "todo.md"),
+)
+
+
+def scan_research_docs(project_root: Path) -> list[dict]:
+    """Detect the three core research documents under docs/ (research-docs-workflow)."""
+    docs_dir = project_root / "docs"
+    items: list[dict] = []
+    for key, label, filename in RESEARCH_CORE_DOCS:
+        candidate = docs_dir / filename
+        items.append(
+            {
+                "key": key,
+                "label": label,
+                "filename": filename,
+                "rel_path": f"docs/{filename}",
+                "path": str(candidate),
+                "exists": candidate.is_file(),
+            }
+        )
+    return items
 
 
 def classify_companion_role(filename: str) -> str:
@@ -247,7 +272,7 @@ def list_archive_baselines(manuscripts_dir: Path) -> list[dict]:
 
 
 def scan_workspace(path_str: str) -> dict:
-    """Scan manuscripts_dir for active manuscripts and _archive baselines."""
+    """Scan manuscripts_dir for active manuscripts, _archive baselines, and research docs."""
     ws = resolve_workspace(path_str)
     manuscripts = []
     if ws.single_manuscript is not None:
@@ -259,12 +284,17 @@ def scan_workspace(path_str: str) -> dict:
                     "path": str(ws.single_manuscript),
                     "entry_tex": entry.name,
                     "has_todo": (ws.single_manuscript / ".rebuttal_todo.json").is_file(),
+                    "has_figure_edit": (ws.single_manuscript / "figure_edit").is_dir(),
+                    "has_datas_dir": (ws.single_manuscript / "datas").is_dir(),
+                    "has_datas_readme": (ws.single_manuscript / "datas" / "README.md").is_file(),
                     "companions": scan_companion_files(ws.single_manuscript, entry.name),
                 }
             )
     else:
         for sub in sorted(ws.manuscripts_dir.iterdir(), key=lambda p: p.name.lower()):
             if not sub.is_dir() or sub.name.startswith((".", "_")):
+                continue
+            if sub.name.lower() in IGNORED_MANUSCRIPT_DIRS:
                 continue
             if is_git_ignored(sub, ws.git_root):
                 continue
@@ -277,6 +307,9 @@ def scan_workspace(path_str: str) -> dict:
                     "path": str(sub),
                     "entry_tex": entry.name,
                     "has_todo": (sub / ".rebuttal_todo.json").is_file(),
+                    "has_figure_edit": (sub / "figure_edit").is_dir(),
+                    "has_datas_dir": (sub / "datas").is_dir(),
+                    "has_datas_readme": (sub / "datas" / "README.md").is_file(),
                     "companions": scan_companion_files(sub, entry.name),
                 }
             )
@@ -287,6 +320,7 @@ def scan_workspace(path_str: str) -> dict:
         "git_root": str(ws.git_root) if ws.git_root else "",
         "manuscripts": manuscripts,
         "archive_baselines": list_archive_baselines(ws.manuscripts_dir),
+        "research_docs": scan_research_docs(ws.project_root),
     }
 
 
