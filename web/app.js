@@ -200,7 +200,24 @@ function sidecarApp() {
     showExportModal: false,
     exportFormat: "md",
     exportContent: "",
+    exportIncludeDiffRefs: true,
     copyFeedback: "",
+    diffHunks: [],
+    rebuttalLinkage: {
+      hunk_to_todos: {},
+      unlinked_revised_todos: [],
+      orphan_hunks: [],
+      stale_links: [],
+      summary: { total_hunks: 0, linked_hunks: 0, orphan_hunks: 0, total_todos: 0, linked_todos: 0, unlinked_revised_todos: 0 },
+    },
+    hunkPageMap: {},
+    showHunkLinkModal: false,
+    hunkLinkTargetTodo: null,
+    hunkLinkSelected: [],
+    hunkModalMode: "audit",
+    showPaperExportModal: false,
+    paperExportForm: { annotate_tags: true, letter_format: "md", include_diff_refs: true },
+    isExportingPaper: false,
     showHelpModal: false,
     helpTab: "init",
     showAiTodoPopover: false,
@@ -642,6 +659,7 @@ function sidecarApp() {
           this.isTriggeringCompile = false;
           this.compileStatus = st;
           this.showErrorDrawer = false;
+          await this.loadDiffHunks(this.activeManuscript);
           if (this.activeDocTarget.type === "main") {
             if (!st.has_diff && this.viewMode === "diff") this.viewMode = "clean";
             await this.renderCurrentView(true);
@@ -821,6 +839,7 @@ function sidecarApp() {
 
     async loadManuscriptState(name) {
       const allFlag = this.includeAllGitCommits ? "&all_commits=1" : "";
+      this.hunkPageMap = {};
       const [baselines, todoDoc, status] = await Promise.all([
         apiJson(`/api/baselines?manuscript=${encodeURIComponent(name)}${allFlag}`),
         apiJson(`/api/todos?manuscript=${encodeURIComponent(name)}`),
@@ -832,6 +851,7 @@ function sidecarApp() {
       this._lastValidBaselineKey = this.selectedBaselineKey;
       this.compileStatus = status;
       this.showErrorDrawer = status.state === "error";
+      await this.loadDiffHunks(name);
       // Automatically display cached Clean PDF when Diff PDF does not exist yet
       if (this.activeDocTarget.type === "main") {
         if (this.viewMode === "diff" && !status.has_diff && status.has_clean) {
@@ -839,6 +859,56 @@ function sidecarApp() {
         }
         await this.renderCurrentView(false);
       }
+    },
+
+    async loadDiffHunks(manuscript = this.activeManuscript) {
+      this.hunkPageMap = {};
+      if (!manuscript) {
+        this.diffHunks = [];
+        this._recomputeLocalLinkage();
+        return;
+      }
+      try {
+        const res = await apiJson(`/api/diff/hunks?manuscript=${encodeURIComponent(manuscript)}`);
+        this.diffHunks = res.hunks || [];
+        if (res.linkage) this.rebuttalLinkage = res.linkage;
+        else this._recomputeLocalLinkage();
+      } catch {
+        this.diffHunks = [];
+        this._recomputeLocalLinkage();
+      }
+    },
+
+    _recomputeLocalLinkage() {
+      const hunks = this.diffHunks || [];
+      const hunkMap = Object.fromEntries(hunks.map((h) => [h.id, h]));
+      const hunkToTodos = {};
+      const unlinkedRevised = [];
+      let linkedTodos = 0;
+      for (const item of this.todos || []) {
+        const valid = (item.linked_hunks || []).filter((hid) => Boolean(hunkMap[hid]));
+        for (const hid of valid) {
+          if (!hunkToTodos[hid]) hunkToTodos[hid] = [];
+          hunkToTodos[hid].push(item.id);
+        }
+        if (valid.length > 0) linkedTodos += 1;
+        else if (item.status === "agent_done" || item.status === "verified") unlinkedRevised.push(item.id);
+      }
+      const orphanHunks = hunks.filter((h) => !hunkToTodos[h.id]).map((h) => h.id);
+      this.rebuttalLinkage = {
+        hunk_to_todos: hunkToTodos,
+        unlinked_revised_todos: unlinkedRevised,
+        orphan_hunks: orphanHunks,
+        stale_links: [],
+        summary: {
+          total_hunks: hunks.length,
+          linked_hunks: Object.keys(hunkToTodos).length,
+          orphan_hunks: orphanHunks.length,
+          total_todos: (this.todos || []).length,
+          linked_todos: linkedTodos,
+          unlinked_revised_todos: unlinkedRevised.length,
+        },
+      };
     },
 
     ensureSelectedBaselineOption() {
@@ -861,6 +931,7 @@ function sidecarApp() {
       this.manuscriptEngine = doc.engine || "auto";
       const bl = doc.active_baseline;
       this.selectedBaselineKey = bl && bl.type && bl.ref ? `${bl.type}:${bl.ref}` : "";
+      this._recomputeLocalLinkage();
     },
 
     openImportModal() {
@@ -1431,8 +1502,12 @@ function sidecarApp() {
 
     async loadExport(fmt) {
       this.exportFormat = fmt;
+      const refsFlag = this.exportIncludeDiffRefs ? "1" : "0";
+      const pmParam = this.exportIncludeDiffRefs && Object.keys(this.hunkPageMap || {}).length > 0
+        ? `&page_map=${encodeURIComponent(JSON.stringify(this.hunkPageMap))}`
+        : "";
       const res = await apiJson(
-        `/api/todos/export?manuscript=${encodeURIComponent(this.activeManuscript)}&format=${fmt}`,
+        `/api/todos/export?manuscript=${encodeURIComponent(this.activeManuscript)}&format=${fmt}&include_diff_refs=${refsFlag}${pmParam}`,
       );
       this.exportContent = res.content || "";
     },
@@ -1452,6 +1527,8 @@ function sidecarApp() {
             body: JSON.stringify({
               manuscript: this.activeManuscript,
               format: ext,
+              include_diff_refs: this.exportIncludeDiffRefs,
+              page_map: this.hunkPageMap,
               pick_save_path: true,
             }),
           });
@@ -1470,6 +1547,87 @@ function sidecarApp() {
       a.download = `response_letter_${this.activeManuscript}.${ext}`;
       a.click();
       URL.revokeObjectURL(a.href);
+    },
+
+    openHunkLinkModal(todoItem = null) {
+      this.hunkLinkTargetTodo = todoItem;
+      this.hunkModalMode = todoItem ? "link" : "audit";
+      this.hunkLinkSelected = todoItem ? [...(todoItem.linked_hunks || [])] : [];
+      this.showHunkLinkModal = true;
+    },
+
+    toggleHunkSelection(hunkId) {
+      if (this.hunkLinkSelected.includes(hunkId)) {
+        this.hunkLinkSelected = this.hunkLinkSelected.filter((x) => x !== hunkId);
+      } else {
+        this.hunkLinkSelected = [...this.hunkLinkSelected, hunkId];
+      }
+    },
+
+    async saveTodoHunkLinks() {
+      if (!this.hunkLinkTargetTodo) return;
+      try {
+        const doc = await apiJson(
+          `/api/todos/${encodeURIComponent(this.hunkLinkTargetTodo.id)}?manuscript=${encodeURIComponent(this.activeManuscript)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ linked_hunks: this.hunkLinkSelected }),
+          },
+        );
+        this.applyTodoDoc(doc);
+        this.showHunkLinkModal = false;
+        this.showToast(`已关联 ${this.hunkLinkSelected.length} 处改动到 ${this.hunkLinkTargetTodo.id}`);
+      } catch (err) {
+        this.showToast(`保存关联失败: ${err.message}`);
+      }
+    },
+
+    async jumpToHunk(hunkId) {
+      const hunk = (this.diffHunks || []).find((h) => h.id === hunkId);
+      if (this.activeDocTarget.type !== "main") {
+        await this.selectMainManuscript(this.activeManuscript);
+      }
+      if (this.viewMode !== "diff" && this.viewMode !== "split" && this.compileStatus.has_diff) {
+        await this.switchViewMode("diff");
+      }
+      const pg = this.hunkPageMap?.[hunkId];
+      if (pg) {
+        this.$nextTick(() => this.goToPage(pg));
+        this.showToast(`已定位 [${hunkId}] ${hunk?.section || ""} (第 ${pg} 页)`);
+      } else if (hunk) {
+        this.showToast(`[${hunkId}] 位于 ${hunk.section} (Diff 源码第 ${hunk.line} 行)`);
+      }
+    },
+
+    openPaperExportModal() {
+      this.showPaperExportModal = true;
+    },
+
+    async runPaperExport(kind) {
+      if (this.isExportingPaper) return;
+      this.isExportingPaper = true;
+      try {
+        const res = await apiJson("/api/pdf/export", {
+          method: "POST",
+          body: JSON.stringify({
+            manuscript: this.activeManuscript,
+            kind,
+            annotate_tags: this.paperExportForm.annotate_tags,
+            letter_format: this.paperExportForm.letter_format,
+            include_diff_refs: this.paperExportForm.include_diff_refs,
+            page_map: this.hunkPageMap,
+            pick_save_path: this.isDesktopShell,
+          }),
+        });
+        if (res.cancelled) return;
+        this.showPaperExportModal = false;
+        const target = res.exported_path || "";
+        this.showToast(`导出完成: ${target}`, target ? "打开所在目录" : "", target);
+      } catch (err) {
+        this.showToast(`导出失败: ${err.message}`);
+      } finally {
+        this.isExportingPaper = false;
+      }
     },
 
     hasCurrentModePdf() {
@@ -1553,6 +1711,12 @@ function sidecarApp() {
           : this.zoomScale;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+        const isDiffPdf = url.includes("/api/pdf/diff");
+        const matchedPages = isDiffPdf ? {} : null;
+        const unmatchedHunks = isDiffPdf
+          ? (this.diffHunks || []).filter((h) => h.search_needle && h.search_needle.length >= 8)
+          : [];
+
         for (let num = 1; num <= doc.numPages; num++) {
           if (token !== this._renderToken) return;
           const page = await doc.getPage(num);
@@ -1568,12 +1732,31 @@ function sidecarApp() {
           const ctx = canvas.getContext("2d");
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           await page.render({ canvasContext: ctx, viewport }).promise;
+          if (isDiffPdf && unmatchedHunks.length > 0) {
+            try {
+              const tc = await page.getTextContent();
+              const pageNorm = (tc?.items || []).map((it) => it.str || "").join(" ").replace(/\s+/g, " ").toLowerCase();
+              for (const h of unmatchedHunks) {
+                if (matchedPages[h.id]) continue;
+                const needle = h.search_needle.replace(/\s+/g, " ").toLowerCase();
+                const shortNeedle = needle.split(" ").slice(0, 4).join(" ");
+                if ((needle.length >= 12 && pageNorm.includes(needle.slice(0, 36))) || (shortNeedle.length >= 10 && pageNorm.includes(shortNeedle))) {
+                  matchedPages[h.id] = num;
+                }
+              }
+            } catch {
+              // Ignore text extraction failure on non-text pages.
+            }
+          }
           page.cleanup?.();
           frag.appendChild(canvas);
         }
         if (token === this._renderToken) {
           container.innerHTML = "";
           container.appendChild(frag);
+          if (isDiffPdf && matchedPages && Object.keys(matchedPages).length > 0) {
+            this.hunkPageMap = { ...this.hunkPageMap, ...matchedPages };
+          }
         }
       } catch (err) {
         if (token === this._renderToken) {

@@ -416,6 +416,9 @@
           <template x-if="activeWorkbench === 'paper' && activeManuscript">
             <button class="btn btn-soft btn-sm" @click="openExportModal()">导出回复信</button>
           </template>
+          <template x-if="activeWorkbench === 'paper' && activeManuscript">
+            <button class="btn btn-soft btn-sm" @click="openPaperExportModal()" title="导出带修改痕迹 PDF / TeX、Clean PDF 或打包全套返修材料">导出稿件</button>
+          </template>
 
           <template x-if="activeWorkbench === 'paper'">
             <label class="toggle-pill" :class="{ active: settings.auto_compile }" title="默认关闭，避免频繁自动编译占用资源">
@@ -597,6 +600,33 @@
                 </select>
               </div>
 
+              <template x-if="diffHunks.length > 0">
+                <div class="linkage-summary-bar">
+                  <div class="linkage-pills">
+                    <span
+                      class="linkage-pill"
+                      :class="(rebuttalLinkage.unlinked_revised_todos || []).length === 0 && (rebuttalLinkage.orphan_hunks || []).length === 0 ? 'ok' : ''"
+                      x-text="'Diff 改动 ' + (rebuttalLinkage.summary?.linked_hunks || 0) + '/' + (rebuttalLinkage.summary?.total_hunks || diffHunks.length) + ' 已关联'"
+                    ></span>
+                    <template x-if="(rebuttalLinkage.unlinked_revised_todos || []).length > 0">
+                      <span
+                        class="linkage-pill warn"
+                        x-text="'漏绑 ' + rebuttalLinkage.unlinked_revised_todos.length + ' 条已改意见'"
+                        title="状态为 AI已改待核 / 已核验，但尚未关联任何原文 Diff 改动块"
+                      ></span>
+                    </template>
+                    <template x-if="(rebuttalLinkage.orphan_hunks || []).length > 0">
+                      <span
+                        class="linkage-pill warn"
+                        x-text="'孤立改动 ' + rebuttalLinkage.orphan_hunks.length + ' 处'"
+                        title="论文中存在修改痕迹，但尚未归属到任何审稿意见"
+                      ></span>
+                    </template>
+                  </div>
+                  <button type="button" class="link-btn" @click="openHunkLinkModal(null)">核验改动</button>
+                </div>
+              </template>
+
               <div class="todo-list">
                 <template x-if="filteredTodos().length === 0">
                   <div class="empty-hint">
@@ -627,9 +657,24 @@
                       <div class="card-draft" x-text="item.response_draft"></div>
                     </template>
 
+                    <template x-if="(item.linked_hunks || []).length > 0">
+                      <div class="hunk-chip-row">
+                        <template x-for="hid in item.linked_hunks" :key="hid">
+                          <button
+                            type="button"
+                            class="hunk-chip"
+                            @click="jumpToHunk(hid)"
+                            :title="'点击跳转查看带修改痕迹论文中的 ' + hid"
+                            x-text="'🔗 ' + hid + (hunkPageMap[hid] ? (' · p.' + hunkPageMap[hid]) : '')"
+                          ></button>
+                        </template>
+                      </div>
+                    </template>
+
                     <div class="card-footer">
                       <span x-text="formatTime(item.updated_at)"></span>
                       <div>
+                        <button class="link-btn" @click="openHunkLinkModal(item)">关联改动</button>
                         <button class="link-btn" @click="openTodoModal(item)">编辑</button>
                         <button class="link-btn danger" @click.stop="requestDeleteTodo(item, $event)">删除</button>
                       </div>
@@ -2006,15 +2051,154 @@
         <button class="link-btn" @click="showExportModal = false">✕</button>
       </div>
       <div class="modal-body">
-        <div class="segmented-capsule" style="margin-bottom: 10px;">
-          <button class="seg-btn" :class="{ active: exportFormat === 'md' }" @click="loadExport('md')">Markdown</button>
-          <button class="seg-btn" :class="{ active: exportFormat === 'tex' }" @click="loadExport('tex')">LaTeX</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div class="segmented-capsule">
+            <button class="seg-btn" :class="{ active: exportFormat === 'md' }" @click="loadExport('md')">Markdown</button>
+            <button class="seg-btn" :class="{ active: exportFormat === 'tex' }" @click="loadExport('tex')">LaTeX</button>
+          </div>
+          <label class="checkbox-label">
+            <input type="checkbox" x-model="exportIncludeDiffRefs" @change="loadExport(exportFormat)" />
+            <span>附带关联的原文修改位置、页码与变更摘录</span>
+          </label>
         </div>
         <textarea class="export-area" rows="16" readonly x-model="exportContent"></textarea>
       </div>
       <div class="modal-footer">
         <button class="btn btn-soft" @click="copyExport()" x-text="copyFeedback || '复制内容'"></button>
         <button class="btn btn-mint" @click="downloadExport()">选择路径导出...</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Diff Hunk Linkage & Revision Coverage Audit Modal -->
+  <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showHunkLinkModal" @click.self="showHunkLinkModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <h3 x-text="hunkModalMode === 'link' && hunkLinkTargetTodo ? ('关联原文改动 · ' + hunkLinkTargetTodo.id) : '原文改动关联与闭环核验'"></h3>
+          <span class="help-tip help-tip-left">
+            <button type="button" class="help-tip-icon" aria-label="关联核验说明">?</button>
+            <span class="help-tip-bubble">系统自动解析 diff.tex 中的所有红蓝修改块（H1, H2...）并绑定至审稿意见；可防漏改校验、一键跳页，并在导出回复信与带痕 PDF 时自动生成 [R1-C1] 双向追溯。</span>
+          </span>
+        </div>
+        <button class="link-btn" @click="showHunkLinkModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <template x-if="diffHunks.length === 0">
+          <div class="empty-hint">当前尚未检测到 diff.tex 修改块。请先选择一个历史对比基准并执行一次「立即编译」，即可自动提取原文修改痕迹。</div>
+        </template>
+
+        <template x-if="diffHunks.length > 0 && hunkModalMode === 'audit'">
+          <div class="linkage-summary-bar" style="margin-bottom:0;">
+            <div class="linkage-pills">
+              <span class="linkage-pill ok" x-text="'已关联改动: ' + (rebuttalLinkage.summary?.linked_hunks || 0) + '/' + diffHunks.length"></span>
+              <span class="linkage-pill" :class="(rebuttalLinkage.unlinked_revised_todos || []).length ? 'warn' : 'ok'" x-text="'未关联已改意见: ' + ((rebuttalLinkage.unlinked_revised_todos || []).join(', ') || '无')"></span>
+              <span class="linkage-pill" :class="(rebuttalLinkage.orphan_hunks || []).length ? 'warn' : 'ok'" x-text="'孤立改动块: ' + ((rebuttalLinkage.orphan_hunks || []).join(', ') || '无')"></span>
+            </div>
+          </div>
+        </template>
+
+        <div class="hunk-picker-list" x-show="diffHunks.length > 0">
+          <template x-for="h in diffHunks" :key="h.id">
+            <div
+              class="hunk-card"
+              :class="{
+                selected: hunkModalMode === 'link' ? hunkLinkSelected.includes(h.id) : (rebuttalLinkage.hunk_to_todos?.[h.id] || []).length > 0,
+                orphan: hunkModalMode === 'audit' && !(rebuttalLinkage.hunk_to_todos?.[h.id] || []).length
+              }"
+            >
+              <div class="hunk-meta-row">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <template x-if="hunkModalMode === 'link'">
+                    <input type="checkbox" :checked="hunkLinkSelected.includes(h.id)" @change="toggleHunkSelection(h.id)" />
+                  </template>
+                  <strong x-text="h.id"></strong>
+                  <span class="role-chip" x-text="h.section"></span>
+                  <span class="role-chip" x-text="h.kind === 'replace' ? '替换' : (h.kind === 'add' ? '新增' : '删除')"></span>
+                  <template x-if="hunkPageMap[h.id]">
+                    <span class="linkage-pill" x-text="'p.' + hunkPageMap[h.id]"></span>
+                  </template>
+                  <template x-if="hunkModalMode === 'audit' && (rebuttalLinkage.hunk_to_todos?.[h.id] || []).length > 0">
+                    <span class="linkage-pill ok" x-text="'已关联: ' + rebuttalLinkage.hunk_to_todos[h.id].join(', ')"></span>
+                  </template>
+                </div>
+                <button type="button" class="btn btn-soft btn-sm" @click="showHunkLinkModal = false; jumpToHunk(h.id)">跳至 PDF</button>
+              </div>
+              <template x-if="h.deleted">
+                <div class="hunk-del" x-text="h.deleted"></div>
+              </template>
+              <template x-if="h.added">
+                <div class="hunk-add" x-text="h.added"></div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-soft" @click="showHunkLinkModal = false" x-text="hunkModalMode === 'link' ? '取消' : '关闭'"></button>
+        <template x-if="hunkModalMode === 'link'">
+          <button class="btn btn-indigo" @click="saveTodoHunkLinks()">保存改动关联</button>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- Marked-up Manuscript & Rebuttal Bundle Export Modal -->
+  <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showPaperExportModal" @click.self="showPaperExportModal = false">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <h3>导出论文原文与返修打包</h3>
+          <span class="help-tip help-tip-left">
+            <button type="button" class="help-tip-icon" aria-label="论文导出说明">?</button>
+            <span class="help-tip-bubble">支持将沙盒中编译生成的带红蓝修改痕迹 PDF / TeX 源码、Clean 净版 PDF 与关联回复信导出到指定目录，并可选在每处关联改动旁自动标注审稿编号 [R1-C1]。</span>
+          </span>
+        </div>
+        <button class="link-btn" @click="showPaperExportModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="meta-card-box" style="display:flex;flex-direction:column;gap:8px;">
+          <label class="checkbox-label">
+            <input type="checkbox" x-model="paperExportForm.annotate_tags" />
+            <span>导出带修改痕迹文档时，在已关联改动旁自动标注审稿编号（如 <code>[R1-C1]</code>）</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <label class="checkbox-label">
+              <input type="checkbox" x-model="paperExportForm.include_diff_refs" />
+              <span>打包回复信附带原文修改位置与摘录</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:6px;font-size:12px;">
+              <span style="color:var(--muted);">打包回复信格式:</span>
+              <select class="pill-select" x-model="paperExportForm.letter_format">
+                <option value="md">Markdown (.md)</option>
+                <option value="tex">LaTeX (.tex)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="paper-export-grid">
+          <button type="button" class="paper-export-card" :disabled="!compileStatus.has_diff || isExportingPaper" @click="runPaperExport('diff_pdf')">
+            <strong>📄 带修改痕迹 PDF (Marked)</strong>
+            <span>导出含红蓝删除/新增高亮的论文 PDF；勾选标注后将重新编译附带 [R1-C1] 编号。</span>
+          </button>
+          <button type="button" class="paper-export-card" :disabled="!compileStatus.has_diff || isExportingPaper" @click="runPaperExport('diff_tex')">
+            <strong>🧬 带修改痕迹 LaTeX (.tex)</strong>
+            <span>导出 latexdiff 生成的完整 diff.tex 源码，方便直接放入期刊投稿系统或二次微调。</span>
+          </button>
+          <button type="button" class="paper-export-card" :disabled="!compileStatus.has_clean || isExportingPaper" @click="runPaperExport('clean_pdf')">
+            <strong>✨ Clean 净版 PDF</strong>
+            <span>导出无修订标记的最新 Clean 定稿 PDF，适合作为 Revised Clean Manuscript 提交。</span>
+          </button>
+          <button type="button" class="paper-export-card" :disabled="(!compileStatus.has_diff && !compileStatus.has_clean) || isExportingPaper" @click="runPaperExport('bundle')">
+            <strong>📦 一键打包全套返修材料</strong>
+            <span>在选定文件夹生成 Marked PDF + Clean PDF + Diff TeX + 关联回复信 + 追溯映射表 JSON。</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size:12px;color:var(--muted);" x-show="isExportingPaper">正在准备导出或编译带标注 PDF，请稍候...</span>
+        <button class="btn btn-soft" @click="showPaperExportModal = false">关闭</button>
       </div>
     </div>
   </div>
