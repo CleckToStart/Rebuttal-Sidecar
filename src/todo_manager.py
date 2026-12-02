@@ -13,6 +13,26 @@ from config import VALID_ENGINES
 
 TODO_FILENAME = ".rebuttal_todo.json"
 VALID_STATUSES = ("pending", "agent_done", "verified")
+_LATEX_ESCAPE_CHARS = {"_", "%", "&", "#", "$"}
+
+
+def _escape_latex_text(text: str) -> str:
+    """Escape unescaped TeX specials (_, %, &, #, $) while preserving already-escaped sequences."""
+    if not text:
+        return ""
+    out: list[str] = []
+    bs_run = 0
+    for ch in text:
+        if ch == "\\":
+            bs_run += 1
+            out.append(ch)
+            continue
+        if ch in _LATEX_ESCAPE_CHARS and bs_run % 2 == 0:
+            out.append("\\" + ch)
+        else:
+            out.append(ch)
+        bs_run = 0
+    return "".join(out)
 
 
 def _utc_now_iso() -> str:
@@ -164,11 +184,15 @@ class TodoManager:
         if fmt == "tex":
             lines = [f"% Response Letter Draft for {doc['manuscript']}"]
             for reviewer, items in grouped.items():
-                lines.append(f"\\subsection*{{{reviewer}}}")
+                lines.append(f"\\subsection*{{{_escape_latex_text(reviewer)}}}")
                 for item in items:
-                    loc = f" ({item['target_location']})" if item["target_location"] else ""
-                    lines.append(f"\\paragraph{{[{item['id']}] {item['summary']}{loc}}}")
-                    lines.append(item["response_draft"] or "% TODO: draft response")
+                    loc_text = _escape_latex_text(item["target_location"])
+                    loc = f" ({loc_text})" if loc_text else ""
+                    item_id = _escape_latex_text(item["id"])
+                    summary = _escape_latex_text(item["summary"])
+                    draft = _escape_latex_text(item["response_draft"])
+                    lines.append(f"\\paragraph{{[{item_id}] {summary}{loc}}}")
+                    lines.append(draft or "% TODO: draft response")
                     lines.append("")
             return "\n".join(lines).rstrip() + "\n"
 

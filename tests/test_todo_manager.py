@@ -47,8 +47,31 @@ def test_todo_crud_atomic_write_and_export(tmp_path: Path) -> None:
     assert "We added Table 3." in md
 
     tex = mgr.export_response_letter(tmp_path, fmt="tex")
-    assert "\\subsection*{Reviewer #1}" in tex
+    assert "\\subsection*{Reviewer \\#1}" in tex
     assert "\\paragraph{[R1-C1] Add ablation table" in tex
 
     doc = mgr.delete_item(tmp_path, "R1-C1")
     assert doc["items"] == []
+
+
+def test_export_tex_escapes_special_chars_without_double_escaping(tmp_path: Path) -> None:
+    mgr = TodoManager()
+    mgr.add_item(
+        tmp_path,
+        {
+            "reviewer": "Reviewer #2",
+            "summary": "Check 50% gain in sections/01_introduction.tex & W1-FIG",
+            "target_location": "sections/01_introduction.tex, Fig_2",
+            "response_draft": "We updated sections/01_introduction.tex (cost $10 & +12%). Already escaped: \\_ok\\%.",
+        },
+    )
+    tex = mgr.export_response_letter(tmp_path, fmt="tex")
+    assert "\\subsection*{Reviewer \\#2}" in tex
+    assert "sections/01\\_introduction.tex" in tex
+    assert "50\\% gain" in tex
+    assert "\\& W1-FIG" in tex
+    assert "Fig\\_2" in tex
+    assert "\\$10 \\& +12\\%" in tex
+    assert "\\_ok\\%." in tex
+    assert "\\\\_ok" not in tex
+    assert "\\\\%" not in tex

@@ -57,7 +57,7 @@ from scanner import (
 )
 from terminal_manager import TerminalManager
 from tex_installer import CTAN_MIRRORS, TexInstallerManager
-from todo_manager import TodoManager
+from todo_manager import VALID_ENGINES, TodoManager
 from watcher import ManuscriptWatcher, PatentWatcher
 
 MIME_OVERRIDES = {
@@ -446,7 +446,11 @@ class SidecarApp:
         manuscript_dir = self._manuscript_dir(manuscript_name)
         todo_doc = self.todo_mgr.load(manuscript_dir)
         resolved_baseline = todo_doc["active_baseline"] if baseline is ... else baseline
-        resolved_engine = engine or todo_doc["engine"]
+        explicit_engine = engine.strip() if isinstance(engine, str) else ""
+        if explicit_engine in VALID_ENGINES and explicit_engine != todo_doc["engine"]:
+            todo_doc = self.todo_mgr.set_preferences(manuscript_dir, engine=explicit_engine)
+            self.broker.publish("TODO_UPDATED", todo_doc)
+        resolved_engine = explicit_engine if explicit_engine in VALID_ENGINES else todo_doc["engine"]
         with self._state_lock:
             ws = self.workspace
         if not ws:

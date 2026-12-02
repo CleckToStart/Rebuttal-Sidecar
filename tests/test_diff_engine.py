@@ -252,3 +252,103 @@ def test_diff_compilation_across_relocated_and_split_git_baseline(tmp_path: Path
     )
     assert Path(result["clean_pdf"]).is_file()
     assert Path(result["diff_pdf"]).is_file()
+
+
+def test_missing_package_error_attribution_and_merging(tmp_path: Path) -> None:
+    log_sample = (
+        "(./main.tex\n"
+        "! LaTeX Error: File `subcaption.sty' not found.\n\n"
+        "Type X to quit or <RETURN> to proceed,\n"
+        "or enter new name. (Default extension: sty)\n\n"
+        "Enter file name:\n"
+        "./main.tex:8: Emergency stop.\n"
+        "<read *>\n\n"
+        "l.8 \\usepackage\n"
+        "               {booktabs}\n"
+    )
+
+    # Case A: with source .tex present -> resolves exact line 7 of \usepackage{subcaption}
+    tex_file = tmp_path / "main.tex"
+    tex_file.write_text(
+        "\\documentclass{article}\n"
+        "\\usepackage{amsmath}\n"
+        "\\usepackage{graphicx}\n"
+        "\\usepackage{hyperref}\n"
+        "\\usepackage{geometry}\n"
+        "\\usepackage{cite}\n"
+        "\\usepackage{subcaption}\n"
+        "\\usepackage{booktabs}\n",
+        encoding="utf-8",
+    )
+    errs_with_src = parse_latex_errors(log_sample, tex_path=tex_file)
+    assert len(errs_with_src) == 1
+    assert errs_with_src[0]["file"] == "./main.tex"
+    assert errs_with_src[0]["line"] == 7
+    assert "subcaption.sty" in errs_with_src[0]["message"]
+
+    # Case B: log-only without source .tex -> backs off 1 line from Emergency stop l.8 to line 7
+    errs_log_only = parse_latex_errors(log_sample)
+    assert len(errs_log_only) == 1
+    assert errs_log_only[0]["file"] == "./main.tex"
+    assert errs_log_only[0]["line"] == 7
+
+
+def test_compile_clears_stale_log_tail_and_persists_engine(tmp_path: Path, monkeypatch) -> None:
+    import time
+    from config import AppConfig
+    from diff_engine import CompileError
+    from server import SidecarApp
+
+    ws_root = tmp_path / "ws"
+    ms_dir = ws_root / "docs" / "manuscripts" / "m1"
+    ms_dir.mkdir(parents=True)
+    (ms_dir / "main.tex").write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+
+    cfg = AppConfig(tmp_path / "cfg_compile.json")
+    app = SidecarApp(config=cfg, initial_workspace=str(ws_root), enable_watchers=False)
+
+    call_count = 0
+
+    def fake_run_compile_job(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        time.sleep(0.12)
+        eng = kwargs.get("preferred_engine") or "pdflatex"
+        raise CompileError(
+            f"Simulated compile failure #{call_count}",
+            errors=[{"file": "./main.tex", "line": 3, "message": "Missing pkg"}],
+            log_tail=f"STALE_LOG_MARKER_{call_count}",
+            engine=eng,
+        )
+
+    monkeypatch.setattr("diff_engine.run_compile_job", fake_run_compile_job)
+
+    try:
+        # 1. Explicit engine="pdflatex" must persist to .rebuttal_todo.json and show in compiling/error states
+        st1 = app.trigger_compile("m1", engine="pdflatex")
+        assert st1["state"] == "compiling"
+        assert st1["engine"] == "pdflatex"
+        assert st1["log_tail"] == ""
+        assert st1["errors"] == []
+        assert app.todo_mgr.load(ms_dir)["engine"] == "pdflatex"
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            cur = app.coordinator.get_status("m1")
+            if cur["state"] == "error":
+                break
+            time.sleep(0.03)
+        err1 = app.coordinator.get_status("m1")
+        assert err1["state"] == "error"
+        assert err1["engine"] == "pdflatex"
+        assert "STALE_LOG_MARKER_1" in err1["log_tail"]
+
+        # 2. Second compile must immediately clear stale log_tail & errors in "compiling" state
+        st2 = app.trigger_compile("m1")
+        assert st2["state"] == "compiling"
+        assert st2["engine"] == "pdflatex"
+        assert st2["log_tail"] == ""
+        assert st2["errors"] == []
+    finally:
+        app.stop()
+

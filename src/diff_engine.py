@@ -26,6 +26,10 @@ INPUT_CMD_RE = re.compile(r"\\(input|include)\s*\{([^}]+)\}")
 TEX_PROGRAM_RE = re.compile(r"^\s*%\s*!TEX\s+(?:TS-)?program\s*=\s*(\w+)", re.IGNORECASE)
 XELATEX_PKG_RE = re.compile(r"\\(?:usepackage|documentclass)(?:\[[^\]]*\])?\{[^}]*\b(ctex|xeCJK|fontspec|unicode-math)\b")
 FILE_LINE_ERR_RE = re.compile(r"^(.+?):(\d+):\s*(.+)$")
+TEX_LINE_REF_RE = re.compile(r"^l\.(\d+)\b(.*)$")
+MISSING_FILE_ERR_RE = re.compile(r"File\s+[`']([^'`]+)[']\s+not found", re.IGNORECASE)
+OPEN_TEX_FILE_RE = re.compile(r"\(([^()\s]+\.tex)\b")
+INCLUDE_TARGET_RE = re.compile(r"\\(?:usepackage|RequirePackage|documentclass|input|include)(?:\[[^\]]*\])?\{([^}]+)\}")
 
 SHARED_SUFFIXES = {".bib", ".bst", ".cls", ".sty"}
 BUILD_ARTIFACT_SUFFIXES = {
@@ -57,11 +61,13 @@ class CompileError(RuntimeError):
         errors: list[dict] | None = None,
         log_tail: str = "",
         clean_pdf: str = "",
+        engine: str = "",
     ) -> None:
         super().__init__(message)
         self.errors = errors or []
         self.log_tail = log_tail
         self.clean_pdf = clean_pdf
+        self.engine = engine
 
 
 @dataclass(frozen=True)
@@ -176,7 +182,42 @@ def detect_tex_engine(
     return "pdflatex"
 
 
-def parse_latex_errors(output: str, log_path: Path | None = None) -> list[dict]:
+def _find_missing_file_line(missing_name: str, candidate_paths: list[Path], max_line: int | None = None) -> int | None:
+    """Locate the \\usepackage / \\input line matching a missing file in candidate TeX sources."""
+    stem = Path(missing_name).stem.lower()
+    full_lower = missing_name.strip().lower()
+    seen: set[Path] = set()
+    for p in candidate_paths:
+        try:
+            resolved = p.resolve()
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
+            src_lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+
+        hits: list[int] = []
+        for lineno, raw_line in enumerate(src_lines, start=1):
+            code = raw_line.split("%", 1)[0]
+            for m in INCLUDE_TARGET_RE.finditer(code):
+                items = [item.strip().lower() for item in m.group(1).split(",")]
+                if any(item == full_lower or item == stem or Path(item).stem == stem for item in items if item):
+                    hits.append(lineno)
+        if hits:
+            if max_line is not None:
+                before = [ln for ln in hits if ln <= max_line]
+                if before:
+                    return before[-1]
+            return hits[0]
+    return None
+
+
+def parse_latex_errors(
+    output: str,
+    log_path: Path | None = None,
+    tex_path: Path | None = None,
+) -> list[dict]:
     """Extract structured file:line and TeX bang (!) errors from build output/log."""
     text = output or ""
     if log_path and log_path.is_file():
@@ -186,21 +227,92 @@ def parse_latex_errors(output: str, log_path: Path | None = None) -> list[dict]:
 
     errors: list[dict] = []
     seen: set[str] = set()
+    skip_indices: set[int] = set()
+    current_tex_file = f"./{tex_path.name}" if tex_path is not None else ""
     lines = text.splitlines()
+
     for idx, line in enumerate(lines):
-        m = FILE_LINE_ERR_RE.match(line.strip())
+        if idx in skip_indices:
+            continue
+
+        for m_open in OPEN_TEX_FILE_RE.finditer(line):
+            current_tex_file = m_open.group(1)
+
+        stripped = line.strip()
+        m = FILE_LINE_ERR_RE.match(stripped)
         if m:
+            err_file = m.group(1)
+            err_line = int(m.group(2))
             msg = m.group(3).strip()
-            key = f"{m.group(1)}:{m.group(2)}:{msg}"
+            current_tex_file = err_file
+            key = f"{err_file}:{err_line}:{msg}"
             if key not in seen:
                 seen.add(key)
-                errors.append({"file": m.group(1), "line": int(m.group(2)), "message": msg})
+                errors.append({"file": err_file, "line": err_line, "message": msg})
             continue
-        if line.startswith("! "):
-            context = " | ".join(l.strip() for l in lines[idx : idx + 3] if l.strip())
-            if context not in seen:
-                seen.add(context)
-                errors.append({"file": "", "line": None, "message": context})
+
+        if stripped.startswith("! "):
+            msg_parts: list[str] = [stripped]
+            for j in range(idx + 1, min(len(lines), idx + 6)):
+                nxt = lines[j].strip()
+                if (
+                    not nxt
+                    or nxt.startswith(("! ", "Type ", "or enter", "Enter file name", "l."))
+                    or FILE_LINE_ERR_RE.match(nxt)
+                ):
+                    break
+                msg_parts.append(nxt)
+                if len(msg_parts) >= 3:
+                    break
+            msg = " | ".join(msg_parts)
+
+            em_file = ""
+            em_line: int | None = None
+            l_num: int | None = None
+            l_snippet = ""
+            for j in range(idx + 1, min(len(lines), idx + 15)):
+                cand = lines[j].strip()
+                if cand.startswith("! "):
+                    break
+                m_fl = FILE_LINE_ERR_RE.match(cand)
+                if m_fl:
+                    if "emergency stop" in m_fl.group(3).lower():
+                        em_file = m_fl.group(1)
+                        em_line = int(m_fl.group(2))
+                        skip_indices.add(j)
+                        continue
+                    break
+                m_ln = TEX_LINE_REF_RE.match(cand)
+                if m_ln:
+                    l_num = int(m_ln.group(1))
+                    l_snippet = m_ln.group(2)
+                    break
+
+            err_file = em_file or current_tex_file
+            err_line = l_num if l_num is not None else em_line
+
+            m_miss = MISSING_FILE_ERR_RE.search(stripped)
+            if m_miss:
+                missing_name = m_miss.group(1)
+                cands: list[Path] = []
+                if tex_path is not None:
+                    cands.append(tex_path)
+                if log_path is not None:
+                    if err_file:
+                        cands.append(log_path.parent / err_file)
+                    cands.append(log_path.with_suffix(".tex"))
+                found_line = _find_missing_file_line(missing_name, cands, max_line=err_line)
+                if found_line is not None:
+                    err_line = found_line
+                elif err_line is not None and err_line > 1:
+                    stem = Path(missing_name).stem.lower()
+                    if stem and stem not in l_snippet.lower():
+                        err_line -= 1
+
+            key = f"{err_file}:{err_line}:{msg}"
+            if key not in seen:
+                seen.add(key)
+                errors.append({"file": err_file, "line": err_line, "message": msg})
     return errors[:20]
 
 
@@ -606,7 +718,7 @@ def compile_tex_file(
 
     if use_latexmk:
         if not latexmk_exe:
-            raise CompileError("latexmk executable not found. Configure TeX bin dir or switch recipe.")
+            raise CompileError("latexmk executable not found. Configure TeX bin dir or switch recipe.", engine=engine)
         mode_flag = {"xelatex": "-xelatex", "lualatex": "-lualatex"}.get(engine, "-pdf")
         mk_flags = miktex_installer_flags(latexmk_exe, settings)
         latex_opts = [f"-latexoption={flag}" for flag in mk_flags]
@@ -626,21 +738,23 @@ def compile_tex_file(
         if res.returncode != 0 or not pdf_path.is_file():
             raise CompileError(
                 f"LaTeX compilation failed ({tex_file.name})",
-                errors=parse_latex_errors(combined, log_path),
+                errors=parse_latex_errors(combined, log_path, tex_path=tex_file),
                 log_tail=combined[-3000:],
+                engine=engine,
             )
         return pdf_path
 
     engine_exe = which_tool(engine, settings)
     if not engine_exe:
-        raise CompileError(f"Compiler '{engine}' not found. Check TeX bin directory in settings.")
+        raise CompileError(f"Compiler '{engine}' not found. Check TeX bin directory in settings.", engine=engine)
 
     rc, output = _run_engine_once(engine_exe, tex_file.name, cwd, extra_args, timeout, env, settings)
     if rc != 0:
         raise CompileError(
             f"LaTeX compilation failed ({tex_file.name})",
-            errors=parse_latex_errors(output, log_path),
+            errors=parse_latex_errors(output, log_path, tex_path=tex_file),
             log_tail=output[-3000:],
+            engine=engine,
         )
 
     bcf_path = cwd / f"{stem}.bcf"
@@ -665,8 +779,9 @@ def compile_tex_file(
     if rc != 0 or not pdf_path.is_file():
         raise CompileError(
             f"LaTeX compilation failed ({tex_file.name})",
-            errors=parse_latex_errors(output, log_path),
+            errors=parse_latex_errors(output, log_path, tex_path=tex_file),
             log_tail=output[-3000:],
+            engine=engine,
         )
     return pdf_path
 
@@ -828,6 +943,7 @@ def run_compile_job(
             diff_pdf = compile_tex_file(diff_tex, engine, settings)
         except CompileError as exc:
             exc.clean_pdf = str(clean_pdf)
+            exc.engine = exc.engine or engine
             _save_compile_meta(
                 root,
                 {
@@ -911,6 +1027,29 @@ class CompileCoordinator:
                 st["message"] = f"Changed: {changed_file}"
             self._statuses[manuscript_name] = st
 
+    def _resolve_initial_engine(
+        self,
+        ws: WorkspacePaths,
+        manuscript_name: str,
+        preferred_engine: str,
+        compiler_settings: dict,
+        target_tex: str = "",
+    ) -> str:
+        if preferred_engine in ("xelatex", "pdflatex", "lualatex"):
+            return preferred_engine
+        default_eng = str(compiler_settings.get("default_engine") or "auto")
+        if default_eng in ("xelatex", "pdflatex", "lualatex"):
+            return default_eng
+        try:
+            mdir = ws.manuscripts_dir / manuscript_name
+            tex_file = (mdir / target_tex) if target_tex else find_entry_tex(mdir)
+            if tex_file and tex_file.is_file():
+                src_head = "\n".join(tex_file.read_text(encoding="utf-8", errors="replace").splitlines()[:160])
+                return detect_tex_engine(src_head, preferred=preferred_engine, default_engine=default_eng)
+        except OSError:
+            pass
+        return "pdflatex"
+
     def enqueue(
         self,
         ws: WorkspacePaths,
@@ -921,6 +1060,7 @@ class CompileCoordinator:
         target_tex: str = "",
     ) -> dict:
         target_key = target_tex or "main"
+        resolved_engine = self._resolve_initial_engine(ws, manuscript_name, preferred_engine, compiler_settings, target_tex)
         with self._lock:
             current = self._statuses.get(manuscript_name)
             if current and current.get("state") == "compiling":
@@ -936,8 +1076,10 @@ class CompileCoordinator:
             prev.update(
                 {
                     "state": "compiling",
+                    "engine": resolved_engine,
                     "compiling_target": target_key,
                     "errors": [],
+                    "log_tail": "",
                     "message": "Compiling...",
                 }
             )
@@ -972,12 +1114,17 @@ class CompileCoordinator:
                 name = job["manuscript_name"]
                 target_tex = job.get("target_tex", "")
                 self._active_key = (name, target_tex or "main")
+                resolved_engine = self._resolve_initial_engine(
+                    job["ws"], name, job["preferred_engine"], job["compiler_settings"], target_tex
+                )
                 prev = dict(self._statuses.get(name) or self._default_status(name))
                 prev.update(
                     {
                         "state": "compiling",
+                        "engine": resolved_engine,
                         "compiling_target": target_tex or "main",
                         "errors": [],
+                        "log_tail": "",
                         "message": "Compiling...",
                     }
                 )
@@ -1018,12 +1165,14 @@ class CompileCoordinator:
                 errors = exc.errors if isinstance(exc, CompileError) else []
                 log_tail = exc.log_tail if isinstance(exc, CompileError) else ""
                 clean_pdf = exc.clean_pdf if isinstance(exc, CompileError) else ""
+                err_engine = exc.engine if isinstance(exc, CompileError) and exc.engine else ""
                 with self._lock:
                     self._active_key = None
                     prev = dict(self._statuses.get(name) or self._default_status(name))
                     prev.update(
                         {
                             "state": "error",
+                            "engine": err_engine or prev.get("engine", ""),
                             "has_clean": bool(clean_pdf) or prev.get("has_clean", False),
                             "clean_pdf": clean_pdf or prev.get("clean_pdf", ""),
                             "compiling_target": "",
