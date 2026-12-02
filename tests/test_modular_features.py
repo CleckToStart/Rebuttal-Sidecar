@@ -100,8 +100,8 @@ def test_paper_only_server_and_mcp_pruning(tmp_path: Path) -> None:
 
         tools = _rpc(f"{base}/mcp", 1, "tools/list")["tools"]
         tool_names = {t["name"] for t in tools}
-        assert len(tools) == 9
-        assert "trigger_latex_compile" in tool_names
+        assert len(tools) == 11
+        assert {"trigger_latex_compile", "read_research_doc", "save_research_doc"} <= tool_names
         assert "get_patent_overview" not in tool_names
         open_proj = next(t for t in tools if t["name"] == "open_project")
         assert open_proj["inputSchema"]["properties"]["kind"]["enum"] == ["paper"]
@@ -138,6 +138,8 @@ def test_patent_only_and_live_module_toggling(tmp_path: Path) -> None:
 
         blocked_call = _rpc(f"{base}/mcp", 2, "tools/call", {"name": "list_paper_manuscripts", "arguments": {}})
         assert blocked_call["isError"] is True
+        blocked_doc_call = _rpc(f"{base}/mcp", 3, "tools/call", {"name": "read_research_doc", "arguments": {"key": "all"}})
+        assert blocked_doc_call["isError"] is True
     finally:
         app_pat.stop()
 
@@ -163,7 +165,7 @@ def test_patent_only_and_live_module_toggling(tmp_path: Path) -> None:
         assert code == 200
         assert restored["features"]["enabled"] == {"paper": True, "patent": True}
         tools = _rpc(f"{base2}/mcp", 3, "tools/list")["tools"]
-        assert len(tools) == 16
+        assert len(tools) == 18
     finally:
         app_full.stop()
 

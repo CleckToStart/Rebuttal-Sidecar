@@ -34,14 +34,14 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
-Name: "full"; Description: "完整安装（论文返修 + 专利管理）"
-Name: "paper_only"; Description: "仅安装论文返修工作台"
+Name: "full"; Description: "完整安装（论文管理 + 专利管理）"
+Name: "paper_only"; Description: "仅安装论文管理工作台"
 Name: "patent_only"; Description: "仅安装专利管理工作台"
 Name: "custom"; Description: "自定义功能模块"; Flags: iscustom
 
 [Components]
 Name: "core"; Description: "核心桌面引擎、内置终端与 MCP 协同服务（必选）"; Types: full paper_only patent_only custom; Flags: fixed
-Name: "paper"; Description: "论文返修工作台（LaTeX 沙盒编译、latexdiff、PDF.js 审阅、审稿看板）"; Types: full paper_only
+Name: "paper"; Description: "论文管理工作台（科研三文档、LaTeX 沙盒编译、latexdiff、PDF.js 审阅、审稿看板）"; Types: full paper_only
 Name: "patent"; Description: "专利管理工作台（交底书 Word 导出、代理批注红线、附图/表格、年费提醒）"; Types: full patent_only
 
 [Tasks]
@@ -91,7 +91,7 @@ begin
   begin
     if (not WizardIsComponentSelected('paper')) and (not WizardIsComponentSelected('patent')) then
     begin
-      MsgBox('请至少选择「论文返修工作台」或「专利管理工作台」中的一项。', mbError, MB_OK);
+      MsgBox('请至少选择「论文管理工作台」或「专利管理工作台」中的一项。', mbError, MB_OK);
       Result := False;
     end;
   end;

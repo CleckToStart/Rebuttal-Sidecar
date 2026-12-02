@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -86,6 +87,47 @@ RESEARCH_CORE_DOCS = (
     ("todo", "待办 (Iteration TODO)", "todo.md"),
 )
 
+RESEARCH_DOC_TEMPLATES: dict[str, str] = {
+    "master_design": (
+        "# Master Design (`master_design.md` / 主文档)\n\n"
+        "> Maintain this file as the single high-level architectural compass. Rely on Git history instead of creating `*_old.md` duplicates.\n\n"
+        "## 1. Why — Motivation & Research Gap\n\n"
+        "- **Problem Statement**: ...\n"
+        "- **Core Bottleneck**: ...\n"
+        "- **Target Venue**: ...\n\n"
+        "## 2. How — Method & System Design\n\n"
+        "- **Key Insight**: ...\n"
+        "- **Core Components**: ...\n\n"
+        "## 3. Expected Outcomes — Hypotheses & Targets\n\n"
+        "| Hypothesis ID | Target | Verification | Linked Claim |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| H1 | ... | ... | C1 |\n"
+    ),
+    "claims_ledger": (
+        "# Claims Ledger (`claims_ledger.md` / 台账)\n\n"
+        "> Map every innovation point and paper claim directly to verified experiment runs.\n\n"
+        "## Innovation & Evidence Table\n\n"
+        "| Claim ID | Core Claim / Innovation Point | Supporting Experiment | Observed Metric | Status | Target Section |\n"
+        "| :--- | :--- | :--- | :--- | :---: | :--- |\n"
+        "| C1 | ... | `exp-01` | ... | Pending | Introduction / Experiments |\n\n"
+        "## Cross-Check\n\n"
+        "- [ ] Aligned with `docs/master_design.md`.\n"
+        "- [ ] Raw/processed sources documented in `datas/README.md`.\n"
+    ),
+    "todo": (
+        "# Iteration TODO (`todo.md` / 待办)\n\n"
+        "> Log validated conclusions, surfaced questions, and next actions after each experiment round or AI session.\n\n"
+        "## Validated Conclusions\n\n"
+        "- ...\n\n"
+        "## Open Questions & Risks\n\n"
+        "- [ ] ...\n\n"
+        "## Next Actions\n\n"
+        "- [ ] ...\n"
+    ),
+}
+
+_RESEARCH_DOC_META = {key: (label, filename) for key, label, filename in RESEARCH_CORE_DOCS}
+
 
 def scan_research_docs(project_root: Path) -> list[dict]:
     """Detect the three core research documents under docs/ (research-docs-workflow)."""
@@ -104,6 +146,52 @@ def scan_research_docs(project_root: Path) -> list[dict]:
             }
         )
     return items
+
+
+def read_research_doc(project_root: Path, doc_key: str) -> dict:
+    """Read one of the three core research docs under docs/ (or return starter template metadata)."""
+    clean_key = str(doc_key or "").strip()
+    if clean_key not in _RESEARCH_DOC_META:
+        raise ValueError(f"Unsupported research doc key: {doc_key} (expected master_design, claims_ledger, or todo)")
+    label, filename = _RESEARCH_DOC_META[clean_key]
+    target = project_root / "docs" / filename
+    exists = target.is_file()
+    content = target.read_text(encoding="utf-8", errors="replace") if exists else ""
+    return {
+        "key": clean_key,
+        "label": label,
+        "filename": filename,
+        "rel_path": f"docs/{filename}",
+        "path": str(target),
+        "exists": exists,
+        "content": content,
+        "template": RESEARCH_DOC_TEMPLATES[clean_key],
+    }
+
+
+def save_research_doc(
+    project_root: Path,
+    doc_key: str,
+    content: str | None = None,
+    init_template: bool = False,
+) -> dict:
+    """Atomically write or template-initialize one of the three core research docs under docs/."""
+    clean_key = str(doc_key or "").strip()
+    if clean_key not in _RESEARCH_DOC_META:
+        raise ValueError(f"Unsupported research doc key: {doc_key} (expected master_design, claims_ledger, or todo)")
+    _, filename = _RESEARCH_DOC_META[clean_key]
+    target = project_root / "docs" / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if init_template and content is None:
+        text = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else RESEARCH_DOC_TEMPLATES[clean_key]
+    elif content is None:
+        text = RESEARCH_DOC_TEMPLATES[clean_key]
+    else:
+        text = str(content)
+    tmp_path = target.with_suffix(".md.tmp")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, target)
+    return read_research_doc(project_root, clean_key)
 
 
 def classify_companion_role(filename: str) -> str:

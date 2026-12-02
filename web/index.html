@@ -56,7 +56,7 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
           </button>
           <div class="rail-workbench-group" x-show="hasBothWorkbenches()" title="切换工作台">
-            <button class="rail-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')" title="论文返修工作台">
+            <button class="rail-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')" title="论文管理工作台">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
             </button>
             <button class="rail-btn" :class="{ active: activeWorkbench === 'patent' }" @click="switchWorkbench('patent')" title="专利管理工作台">
@@ -102,7 +102,7 @@
             </button>
           </div>
           <div class="sidebar-workbench-switch" x-show="hasBothWorkbenches()" role="tablist" aria-label="工作台切换">
-            <button class="swb-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')">论文返修</button>
+            <button class="swb-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')">论文管理</button>
             <button class="swb-btn" :class="{ active: activeWorkbench === 'patent' }" @click="switchWorkbench('patent')">专利管理</button>
           </div>
           <div class="sidebar-top-row">
@@ -148,11 +148,29 @@
                 </div>
 
                 <!-- Codex-style Expanded Tree under Active Project -->
-                <template x-if="isCurrentWorkspace(item.path) && workspace.manuscripts.length > 0">
+                <template x-if="isCurrentWorkspace(item.path)">
                   <div class="codex-tree">
+                    <div class="tree-group-head">
+                      <span>科研三文档 (docs/)</span>
+                      <button class="tree-add-btn" @click="openResearchDocModal('master_design')" title="查看或初始化 docs/ 三文档">管理</button>
+                    </div>
+                    <template x-for="rdoc in (workspace.research_docs || [])" :key="rdoc.key">
+                      <button
+                        class="tree-item"
+                        @click="openResearchDocModal(rdoc.key)"
+                        :title="rdoc.path"
+                      >
+                        <span class="tree-item-name" x-text="rdoc.filename"></span>
+                        <span class="role-chip" :class="rdoc.exists ? 'chip-doc-ready' : 'chip-doc-missing'" x-text="rdoc.exists ? '已建' : '待建'"></span>
+                      </button>
+                    </template>
+
                     <div class="tree-group-head">
                       <span>论文主稿</span>
                     </div>
+                    <template x-if="workspace.manuscripts.length === 0">
+                      <div style="font-size:11px;color:var(--muted);padding:3px 6px;">暂无稿件（可在 docs/manuscripts/ 新建 &lt;Journal&gt;_manuscript）</div>
+                    </template>
                     <template x-for="m in workspace.manuscripts" :key="m.name">
                       <button
                         class="tree-item"
@@ -160,7 +178,12 @@
                         @click="selectMainManuscript(m.name)"
                       >
                         <span class="tree-item-name" x-text="m.name"></span>
-                        <span class="role-chip" x-text="m.entry_tex"></span>
+                        <span style="display:inline-flex;align-items:center;gap:4px;">
+                          <template x-if="m.has_datas_dir && !m.has_datas_readme">
+                            <span class="role-chip chip-warn" title="datas/ 目录缺少 README.md 数据来源说明">缺README</span>
+                          </template>
+                          <span class="role-chip" x-text="m.entry_tex"></span>
+                        </span>
                       </button>
                     </template>
 
@@ -207,7 +230,7 @@
             </button>
           </div>
           <div class="sidebar-workbench-switch" x-show="hasBothWorkbenches()" role="tablist" aria-label="工作台切换">
-            <button class="swb-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')">论文返修</button>
+            <button class="swb-btn" :class="{ active: activeWorkbench === 'paper' }" @click="switchWorkbench('paper')">论文管理</button>
             <button class="swb-btn" :class="{ active: activeWorkbench === 'patent' }" @click="switchWorkbench('patent')">专利管理</button>
           </div>
           <div class="sidebar-top-row">
@@ -1896,8 +1919,8 @@
               <div class="module-toggle-list">
                 <div class="module-toggle-row">
                   <div class="module-toggle-info">
-                    <strong>论文返修工作台</strong>
-                    <span>LaTeX 沙盒编译、latexdiff、PDF.js 审阅与审稿意见闭环</span>
+                    <strong>论文管理工作台</strong>
+                    <span>科研三文档、LaTeX 沙盒编译、latexdiff 与审稿意见闭环</span>
                   </div>
                   <div class="module-toggle-ctrl">
                     <span class="module-status-pill" :class="!features.installed.paper ? 'is-uninstalled' : (isPaperEnabled() ? 'is-on' : '')" x-text="!features.installed.paper ? '未安装' : (isPaperEnabled() ? '已启用' : '已隐藏')"></span>
@@ -2590,8 +2613,8 @@
           <div class="module-toggle-list">
             <div class="module-toggle-row">
               <div class="module-toggle-info">
-                <strong>论文返修工作台</strong>
-                <span>LaTeX 沙盒编译、latexdiff、PDF.js 审阅与审稿意见闭环</span>
+                <strong>论文管理工作台</strong>
+                <span>科研三文档、LaTeX 沙盒编译、latexdiff 与审稿意见闭环</span>
               </div>
               <div class="module-toggle-ctrl">
                 <span class="module-status-pill" :class="!features.installed.paper ? 'is-uninstalled' : (isPaperEnabled() ? 'is-on' : '')" x-text="!features.installed.paper ? '未安装' : (isPaperEnabled() ? '已启用' : '已隐藏')"></span>
@@ -2741,6 +2764,50 @@
     >
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
+  </div>
+
+  <!-- Research Core Docs (Master Design / Claims Ledger / TODO) Viewer & Editor Modal -->
+  <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showResearchDocModal" @click.self="showResearchDocModal = false">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h3>科研三文档 (docs/)</h3>
+          <div class="tabs-pill">
+            <button type="button" class="tab-pill" :class="{ active: researchDocCurrent.key === 'master_design' }" @click="loadResearchDoc('master_design')">主文档 master_design.md</button>
+            <button type="button" class="tab-pill" :class="{ active: researchDocCurrent.key === 'claims_ledger' }" @click="loadResearchDoc('claims_ledger')">台账 claims_ledger.md</button>
+            <button type="button" class="tab-pill" :class="{ active: researchDocCurrent.key === 'todo' }" @click="loadResearchDoc('todo')">待办 todo.md</button>
+          </div>
+        </div>
+        <button class="link-btn" @click="showResearchDocModal = false">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--muted);" x-text="researchDocCurrent.path || researchDocCurrent.rel_path"></span>
+          <span class="module-status-pill" :class="researchDocCurrent.exists ? 'is-on' : ''" x-text="researchDocCurrent.exists ? '已存在工作区中' : '尚未创建（下方为标准起步模板）'"></span>
+        </div>
+        <template x-if="!researchDocCurrent.exists && !researchDocLoading">
+          <div class="module-toggle-row" style="justify-content:space-between;">
+            <div class="module-toggle-info">
+              <strong>文件尚未在当前仓库创建</strong>
+              <span>可直接按 research-docs-workflow 标准模板一键初始化，或在下方编辑后保存。</span>
+            </div>
+            <button type="button" class="btn btn-mint btn-sm" :disabled="researchDocSaving" @click="initResearchDocTemplate()">按规范模板初始化</button>
+          </div>
+        </template>
+        <textarea
+          class="code-textarea"
+          style="min-height:360px;font-family:var(--mono, Consolas, monospace);font-size:12.5px;line-height:1.55;resize:vertical;"
+          x-model="researchDocDraft"
+          :disabled="researchDocLoading"
+          placeholder="正在加载文档内容..."
+        ></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-soft" :disabled="!researchDocCurrent.exists" @click="revealPath(researchDocCurrent.path)">打开文件位置</button>
+        <button type="button" class="btn btn-soft" @click="showResearchDocModal = false">关闭</button>
+        <button type="button" class="btn btn-indigo" :disabled="researchDocLoading || researchDocSaving" @click="saveResearchDoc()" x-text="researchDocSaving ? '保存中...' : '保存文档'"></button>
+      </div>
+    </div>
   </div>
 
   <!-- Centered Window Close Behavior Prompt -->

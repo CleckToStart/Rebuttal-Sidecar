@@ -116,3 +116,11 @@ This manuscript and research documentation workflow is derived from **[Rebuttal-
 - **Committing `.pptx` or `latex_templates/`**: Quickly bloats Git history with binary files. Verify `.gitignore` before the first commit.
 - **Missing `datas/README.md`**: Months later during rebuttal, untraceable processed numbers waste hours. Require a source note whenever files are added to `datas/`.
 - **Nesting `.tex` files deeply**: Breaks relative figure paths and complicates `latexdiff` during revision. Keep LaTeX sources flat inside `<JournalAbbr>_manuscript/`.
+
+## Optional Rebuttal-Sidecar MCP Acceleration
+
+This skill runs **100% standalone** with plain file reads/writes and standard Git commands. If the `rebuttal-sidecar` MCP server is also connected in your session, you can optionally accelerate workspace syncing and UI live-refresh:
+
+- Call `read_research_doc` / `save_research_doc` to inspect or template-initialize `docs/master_design.md`, `docs/claims_ledger.md`, and `docs/todo.md` with instant UI refresh in Rebuttal Sidecar.
+- Call `list_paper_manuscripts` to inspect discovered submissions under `docs/manuscripts/`, companion files, and available Git/`_archive` baselines.
+- Otherwise, read/write the files directly and commit via Git as usual.

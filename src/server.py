@@ -59,7 +59,10 @@ from scanner import (
     WorkspacePaths,
     clear_git_caches,
     list_baselines,
+    read_research_doc,
     resolve_workspace,
+    save_research_doc,
+    scan_research_docs,
     scan_workspace,
     verify_git_baseline_ref,
 )
@@ -300,6 +303,7 @@ class SidecarApp:
             "git_root": "",
             "manuscripts": [],
             "archive_baselines": [],
+            "research_docs": [],
         }
 
     def _on_compile_event(self, event: str, payload: dict) -> None:
@@ -585,6 +589,54 @@ class SidecarApp:
                 return _json_response({"error": "Missing workspace path"}, status=400)
             history = self.config.remove_workspace(path_str)
             return _json_response({"workspace_history": history})
+
+        @app.get("/api/research-docs")
+        def get_research_docs():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            with self._state_lock:
+                ws = self.workspace
+            if not ws:
+                return _json_response({"error": "No workspace opened"}, status=400)
+            doc_key = _qstr("key")
+            if doc_key:
+                try:
+                    return _json_response(read_research_doc(ws.project_root, doc_key))
+                except ValueError as exc:
+                    return _json_response({"error": str(exc)}, status=400)
+            return _json_response(
+                {
+                    "project_root": str(ws.project_root),
+                    "docs": scan_research_docs(ws.project_root),
+                }
+            )
+
+        @app.put("/api/research-docs")
+        def put_research_doc():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            with self._state_lock:
+                ws = self.workspace
+            if not ws:
+                return _json_response({"error": "No workspace opened"}, status=400)
+            body = request.json or {}
+            doc_key = str(body.get("key", "")).strip()
+            init_tpl = bool(body.get("init_template", False))
+            raw_content = body.get("content") if "content" in body else None
+            try:
+                doc = save_research_doc(
+                    ws.project_root,
+                    doc_key,
+                    content=str(raw_content) if raw_content is not None else None,
+                    init_template=init_tpl,
+                )
+            except (ValueError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+            docs_meta = scan_research_docs(ws.project_root)
+            with self._state_lock:
+                self.workspace_info["research_docs"] = docs_meta
+            self.broker.publish("WORKSPACE_UPDATED", self.get_workspace_payload())
+            return _json_response({"doc": doc, "research_docs": docs_meta})
 
         @app.get("/api/baselines")
         def get_baselines():

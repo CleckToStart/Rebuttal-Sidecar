@@ -2,32 +2,52 @@
 
 from __future__ import annotations
 
+import json
 import re
+import urllib.request
 from pathlib import Path
 
+from config import AppConfig
 from diff_engine import _backfill_missing_assets, _sync_manuscript_to_build
 from scanner import scan_workspace
+from server import SidecarApp
 from watcher import _fast_should_drop_manuscript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+EXPECTED_SKILLS = (
+    "research-docs-workflow",
+    "research-idea-and-intuition",
+    "literature-and-evidence",
+    "experiment-and-ledger",
+    "academic-paper-writing",
+    "paper-review-and-integrity",
+    "paper-rebuttal-workflow",
+)
+
 
 def test_skill_package_follows_agent_skills_standard() -> None:
-    skill_dir = REPO_ROOT / "skills" / "research-docs-workflow"
-    skill_md = skill_dir / "SKILL.md"
-    assert skill_md.is_file(), "SKILL.md must exist at skills/research-docs-workflow/SKILL.md"
+    skills_root = REPO_ROOT / "skills"
+    found_dirs = sorted(p.name for p in skills_root.iterdir() if p.is_dir())
+    assert set(found_dirs) == set(EXPECTED_SKILLS)
 
-    text = skill_md.read_text(encoding="utf-8")
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", text, flags=re.DOTALL)
-    assert m, "SKILL.md must start with YAML frontmatter delimited by ---"
-    frontmatter, body = m.group(1), m.group(2)
+    for skill_name in EXPECTED_SKILLS:
+        skill_dir = skills_root / skill_name
+        skill_md = skill_dir / "SKILL.md"
+        assert skill_md.is_file(), f"SKILL.md must exist at skills/{skill_name}/SKILL.md"
 
-    name_match = re.search(r"^name:\s*(.+)$", frontmatter, flags=re.MULTILINE)
-    desc_match = re.search(r"^description:\s*(.+)$", frontmatter, flags=re.MULTILINE)
-    assert name_match and name_match.group(1).strip() == "research-docs-workflow"
-    assert desc_match and 20 < len(desc_match.group(1).strip()) <= 1024
-    assert "Rebuttal-Sidecar" in body
+        text = skill_md.read_text(encoding="utf-8")
+        m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", text, flags=re.DOTALL)
+        assert m, f"{skill_name}/SKILL.md must start with YAML frontmatter delimited by ---"
+        frontmatter, body = m.group(1), m.group(2)
 
+        name_match = re.search(r"^name:\s*(.+)$", frontmatter, flags=re.MULTILINE)
+        desc_match = re.search(r"^description:\s*(.+)$", frontmatter, flags=re.MULTILINE)
+        assert name_match and name_match.group(1).strip() == skill_name
+        assert desc_match and 20 < len(desc_match.group(1).strip()) <= 1024
+        assert "## Optional Rebuttal-Sidecar MCP Acceleration" in body
+
+    docs_skill_dir = skills_root / "research-docs-workflow"
     for rel in (
         "assets/master_design.md",
         "assets/claims_ledger.md",
@@ -35,7 +55,7 @@ def test_skill_package_follows_agent_skills_standard() -> None:
         "assets/datas_README.md",
         "assets/gitignore.snippet",
     ):
-        assert (skill_dir / rel).is_file(), f"Missing skill asset: {rel}"
+        assert (docs_skill_dir / rel).is_file(), f"Missing skill asset: {rel}"
 
 
 def test_scan_workspace_ignores_latex_templates_and_detects_research_docs(tmp_path: Path) -> None:
@@ -123,3 +143,46 @@ def test_watcher_drops_latex_templates_figure_edit_and_datas(tmp_path: Path) -> 
     assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / "datas" / "README.md")) is True
     assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / "main.tex")) is False
     assert _fast_should_drop_manuscript(str(ms_root / "IPM_manuscript" / ".rebuttal_todo.json")) is False
+
+
+def test_http_research_docs_crud_and_template_init(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs" / "manuscripts").mkdir(parents=True)
+    app = SidecarApp(config=AppConfig(path=tmp_path / "cfg.json"), initial_workspace=str(repo), enable_watchers=False)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with urllib.request.urlopen(f"{base}/api/research-docs", timeout=5) as resp:
+            listing = json.loads(resp.read().decode("utf-8"))
+        assert len(listing["docs"]) == 3
+        assert all(not d["exists"] for d in listing["docs"])
+
+        init_req = urllib.request.Request(
+            f"{base}/api/research-docs",
+            data=json.dumps({"key": "master_design", "init_template": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(init_req, timeout=5) as resp:
+            created = json.loads(resp.read().decode("utf-8"))
+        assert created["doc"]["exists"] is True
+        assert "Master Design" in created["doc"]["content"]
+        assert (repo / "docs" / "master_design.md").is_file()
+
+        edit_req = urllib.request.Request(
+            f"{base}/api/research-docs",
+            data=json.dumps({"key": "todo", "content": "# TODO\n- [x] Done\n"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(edit_req, timeout=5) as resp:
+            saved = json.loads(resp.read().decode("utf-8"))
+        assert saved["doc"]["exists"] is True
+        assert "- [x] Done" in saved["doc"]["content"]
+
+        with urllib.request.urlopen(f"{base}/api/research-docs?key=todo", timeout=5) as resp:
+            fetched = json.loads(resp.read().decode("utf-8"))
+        assert fetched["content"] == "# TODO\n- [x] Done\n"
+    finally:
+        app.stop()
+

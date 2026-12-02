@@ -16,7 +16,7 @@
 [核心特性](#-核心特性) ·
 [快速开始](#-快速开始) ·
 [MCP 与 AI 协同](#-mcp-与-ai-agent-协同) ·
-[内置 Agent Skill](#-内置-agent-skillresearch-docs-workflow) ·
+[内置 Agent Skill](#-内置-agent-skill论文全生命周期-7-件套) ·
 [系统架构](#-系统架构) ·
 [命令行与打包](#-命令行参数与打包) ·
 [开源协议](#-开源协议)
@@ -126,7 +126,7 @@ python -m venv .venv
 > 当桌面端已在运行时，`--mcp` 会自动复用桌面端 HTTP `/mcp` 端点（避免重复启动文件监听与状态冲突）；软件未启动时，`--mcp` 会自动以轻量独立模式完成所有读写、快照与 Word/Diff 操作。
 
 <details>
-<summary>查看完整 16 个内置 MCP 工具列表</summary>
+<summary>查看完整 18 个内置 MCP 工具列表</summary>
 
 | 工具名称 | 所属工作台 | 功能说明 |
 | :--- | :---: | :--- |
@@ -134,6 +134,8 @@ python -m venv .venv
 | `list_projects` | 全局 | 列出历史论文工作区与专利项目库（含置顶、阶段与提醒状态） |
 | `open_project` | 全局 | 打开、新建或切换当前活跃论文工作区或专利项目 |
 | `list_paper_manuscripts` | 论文 | 列出当前工程内所有稿件、附属文档及可用 Git/`_archive` 基线 |
+| `read_research_doc` | 论文 | 读取 `docs/` 下科研三文档（`master_design.md` / `claims_ledger.md` / `todo.md`） |
+| `save_research_doc` | 论文 | 原子写入或按规范模板初始化 `docs/` 下科研三文档并同步刷新前端 |
 | `list_review_todos` | 论文 | 读取审稿意见看板列表，支持按审稿人与处理状态筛选 |
 | `upsert_review_todo` | 论文 | 新增或更新 `.rebuttal_todo.json` 审稿意见条目与回复草稿 |
 | `delete_review_todo` | 论文 | 删除指定 ID 的审稿意见条目 |
@@ -151,29 +153,35 @@ python -m venv .venv
 
 ---
 
-## 内置 Agent Skill（`research-docs-workflow`）
+## 内置 Agent Skill（论文全生命周期 7 件套）
 
-仓库内置符合开源 [Agent Skills](https://agentskills.io/) 开放标准的科研文档规范技能 [`skills/research-docs-workflow/`](skills/research-docs-workflow/SKILL.md)，与 Rebuttal Sidecar 的工作区扫描、沙盒编译及 MCP 工具链深度对齐：
+仓库内置符合开源 [Agent Skills](https://agentskills.io/) 开放标准的 **7 个科研全生命周期技能**（详见 [`skills/README.md`](skills/README.md)），均采用**双栖设计**：脱离本软件也可基于本地文件与 Git **100% 独立运作**；接入 `rebuttal-sidecar` MCP 后自动联动桌面端刷新与确定性沙盒能力（专注科研直觉、文献、实验台账、写作、审稿与返修，不包含绘图类技能）：
 
-- **三文档法（Three Core Docs）**：在 `docs/` 下严格收敛为 `master_design.md`（主文档：Why / How / Expected Outcomes）、`claims_ledger.md`（台账：创新点与实验证据映射）与 `todo.md`（待办：每轮实验/AI 对话追踪），并要求独立 Commit（禁用 `*_old.md` / `*_v2.md`）。
-- **多投稿隔离与轻量化构建**：按 `docs/manuscripts/<JournalAbbr>_manuscript/` 管理每次投稿（支持扁平化 `.tex`/`.bib` 与 `figures/` / `figure_edit/` / `datas/README.md`）；Rebuttal Sidecar 在扫描、监听与沙盒构建时会自动忽略 `latex_templates/`、`figure_edit/`（含 `.pptx`）与 `datas/`，避免误识别模板与重复拷贝大文件。
-- **内置模板资产**：[`skills/research-docs-workflow/assets/`](skills/research-docs-workflow/assets/) 提供可直接复用的 `master_design.md`、`claims_ledger.md`、`todo.md`、`datas_README.md` 与 `.gitignore` 片段。
+| 阶段 | Skill 目录 | 核心能力与规范要点 |
+| :--- | :--- | :--- |
+| **0. 文档底座** | [`research-docs-workflow`](skills/research-docs-workflow/SKILL.md) | 严格收敛为 `docs/` 三文档（主文档/台账/待办）、分期刊平铺稿件隔离、`latex_templates/` 与 `.pptx` 屏蔽、独立文档 Commit |
+| **1. 选题与直觉** | [`research-idea-and-intuition`](skills/research-idea-and-intuition/SKILL.md) | 苏格拉底式问题收敛、五维价值框（Higher/Faster/Stronger/Cheaper/Broader）、MECE 与审稿前 3 分钟测试、概念硬核评审 |
+| **2. 文献与证据** | [`literature-and-evidence`](skills/literature-and-evidence/SKILL.md) | 按机制聚类的对比矩阵、带日期的竞品追踪、显式研究筛选边界（Study Screening）与零幻觉 BibTeX 核验 |
+| **3. 实验与台账** | [`experiment-and-ledger`](skills/experiment-and-ledger/SKILL.md) | 对齐 `claims_ledger.md` 的对照与消融协议、`Proposed/Executed/Verified` 状态隔离、`datas/README.md` 溯源与每轮结论闭环 |
+| **4. 写作与人味化** | [`academic-paper-writing`](skills/academic-paper-writing/SKILL.md) | 4 拍摘要、漏斗/七要素引言、证据前置结果叙事、禁用 AI 空洞词与破折号连接、去除防御性废话及投稿附属文档撰写 |
+| **5. 审稿与完整性** | [`paper-review-and-integrity`](skills/paper-review-and-integrity/SKILL.md) | 只诊不改的模拟审稿、正文/表格/台账/数据溯源数值一致审计、引用核查、双盲匿名检查与投稿合规门禁 |
+| **6. 返修与转投** | [`paper-rebuttal-workflow`](skills/paper-rebuttal-workflow/SKILL.md) | 审稿意见原子拆解、证据约束承诺、修改块双向关联核验、转义 LaTeX/Markdown 回复信导出与拒稿转投迁移 |
 
 ### 一键导入到 AI 编程助手
 
-支持 `npx skills` 或将 `skills/research-docs-workflow/` 复制到对应客户端的技能目录（详见 [`skills/README.md`](skills/README.md)）：
+支持 `npx skills` 或按目录复制单个/全套技能到对应客户端的技能目录（详见 [`skills/README.md`](skills/README.md)）：
 
 ```bash
-# 使用 Agent Skills CLI 一键安装
+# 使用 Agent Skills CLI 一键安装全套技能
 npx skills add CleckToStart/Rebuttal-Sidecar
 ```
 
 | 客户端 / Agent | 项目级目录 | 全局目录 |
 | :--- | :--- | :--- |
-| **Claude Code** | `.claude/skills/research-docs-workflow/` | `~/.claude/skills/research-docs-workflow/` |
-| **OpenAI Codex** | `.agents/skills/research-docs-workflow/` | `~/.agents/skills/research-docs-workflow/` |
-| **Cursor** | `.cursor/skills/research-docs-workflow/` | `~/.cursor/skills/research-docs-workflow/` |
-| **Antigravity / Gemini CLI** | `.gemini/antigravity/skills/research-docs-workflow/` | `~/.gemini/antigravity/skills/research-docs-workflow/` |
+| **Claude Code** | `.claude/skills/<skill-name>/` | `~/.claude/skills/<skill-name>/` |
+| **OpenAI Codex** | `.agents/skills/<skill-name>/` | `~/.agents/skills/<skill-name>/` |
+| **Cursor** | `.cursor/skills/<skill-name>/` | `~/.cursor/skills/<skill-name>/` |
+| **Antigravity / Gemini CLI** | `.gemini/antigravity/skills/<skill-name>/` | `~/.gemini/antigravity/skills/<skill-name>/` |
 
 ---
 

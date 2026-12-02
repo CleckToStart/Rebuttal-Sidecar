@@ -3296,3 +3296,29 @@ body {
   color: #991b1b;
 }
 
+.role-chip.chip-doc-ready {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.role-chip.chip-doc-missing {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.role-chip.chip-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.code-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--surface, #ffffff);
+  color: var(--ink);
+}
+
+

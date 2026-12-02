@@ -108,6 +108,7 @@ function sidecarApp() {
       archive_baselines: [],
       recent_workspaces: [],
       workspace_history: [],
+      research_docs: [],
     },
     activeManuscript: "",
     activeDocTarget: { type: "main", name: "", role: "Main", compilable: true, kind: "tex" },
@@ -218,6 +219,11 @@ function sidecarApp() {
     showPaperExportModal: false,
     paperExportForm: { annotate_tags: true, letter_format: "md", include_diff_refs: true },
     isExportingPaper: false,
+    showResearchDocModal: false,
+    researchDocLoading: false,
+    researchDocSaving: false,
+    researchDocCurrent: { key: "master_design", label: "", filename: "", rel_path: "", path: "", exists: false, content: "", template: "" },
+    researchDocDraft: "",
     showHelpModal: false,
     helpTab: "init",
     showAiTodoPopover: false,
@@ -1220,10 +1226,78 @@ function sidecarApp() {
           if (mod === "paper") await this.loadWorkspace();
           if (mod === "patent") await this.loadPatentState();
         }
-        const label = mod === "paper" ? "论文返修工作台" : "专利管理工作台";
+        const label = mod === "paper" ? "论文管理工作台" : "专利管理工作台";
         this.showToast(`${label}已${nextVal ? "启用" : "隐藏"}`);
       } catch (err) {
         this.showToast(err.message);
+      }
+    },
+
+    async openResearchDocModal(docKey = "master_design") {
+      if (!this.workspace.project_root) {
+        this.showToast("请先打开科研/论文工程目录");
+        return;
+      }
+      this.showResearchDocModal = true;
+      await this.loadResearchDoc(docKey || "master_design");
+    },
+
+    async loadResearchDoc(docKey = "master_design") {
+      this.researchDocLoading = true;
+      try {
+        const doc = await apiJson(`/api/research-docs?key=${encodeURIComponent(docKey)}`);
+        this.researchDocCurrent = doc;
+        this.researchDocDraft = doc.exists ? (doc.content || "") : (doc.template || "");
+      } catch (err) {
+        this.showToast(`读取科研文档失败: ${err.message}`);
+      } finally {
+        this.researchDocLoading = false;
+      }
+    },
+
+    async initResearchDocTemplate() {
+      const key = this.researchDocCurrent?.key || "master_design";
+      this.researchDocSaving = true;
+      try {
+        const res = await apiJson("/api/research-docs", {
+          method: "PUT",
+          body: JSON.stringify({ key, init_template: true }),
+        });
+        if (res.doc) {
+          this.researchDocCurrent = res.doc;
+          this.researchDocDraft = res.doc.content || "";
+        }
+        if (Array.isArray(res.research_docs)) {
+          this.workspace.research_docs = res.research_docs;
+        }
+        this.showToast(`已按规范初始化 ${res.doc?.rel_path || key}`);
+      } catch (err) {
+        this.showToast(`初始化失败: ${err.message}`);
+      } finally {
+        this.researchDocSaving = false;
+      }
+    },
+
+    async saveResearchDoc() {
+      const key = this.researchDocCurrent?.key || "master_design";
+      this.researchDocSaving = true;
+      try {
+        const res = await apiJson("/api/research-docs", {
+          method: "PUT",
+          body: JSON.stringify({ key, content: this.researchDocDraft }),
+        });
+        if (res.doc) {
+          this.researchDocCurrent = res.doc;
+          this.researchDocDraft = res.doc.content || "";
+        }
+        if (Array.isArray(res.research_docs)) {
+          this.workspace.research_docs = res.research_docs;
+        }
+        this.showToast(`已保存 ${res.doc?.rel_path || key}`);
+      } catch (err) {
+        this.showToast(`保存失败: ${err.message}`);
+      } finally {
+        this.researchDocSaving = false;
       }
     },
 
@@ -1965,7 +2039,7 @@ function sidecarApp() {
 
     async switchWorkbench(wb) {
       if (wb === "paper" && !this.isPaperEnabled()) {
-        this.showToast("论文返修工作台当前未启用或未安装");
+        this.showToast("论文管理工作台当前未启用或未安装");
         return;
       }
       if (wb === "patent" && !this.isPatentEnabled()) {
@@ -1973,7 +2047,7 @@ function sidecarApp() {
         return;
       }
       if (this.activeWorkbench === wb) return;
-      this.globalLoadingText = wb === "patent" ? "正在切换至专利管理..." : "正在切换至论文返修...";
+      this.globalLoadingText = wb === "patent" ? "正在切换至专利管理..." : "正在切换至论文管理...";
       this.globalLoading = true;
       const t0 = performance.now();
       try {

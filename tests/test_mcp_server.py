@@ -75,8 +75,8 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
 
         _, tools_res = _rpc(base, 3, "tools/list")
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert len(tool_names) == 16
-        assert {"get_sidecar_status", "upsert_review_todo", "save_patent_markdown", "patent_feedback_manage"} <= tool_names
+        assert len(tool_names) == 18
+        assert {"get_sidecar_status", "read_research_doc", "save_research_doc", "upsert_review_todo", "save_patent_markdown", "patent_feedback_manage"} <= tool_names
 
         _, res_list = _rpc(base, 4, "resources/list")
         uris = {r["uri"] for r in res_list["result"]["resources"]}
@@ -91,6 +91,11 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
 
         ms_info = _call_tool(base, 7, "list_paper_manuscripts")
         assert [m["name"] for m in ms_info["manuscripts"]] == ["alpha"]
+
+        saved_doc = _call_tool(base, 70, "save_research_doc", {"key": "claims_ledger", "init_template": True})
+        assert saved_doc["doc"]["exists"] is True
+        all_docs = _call_tool(base, 71, "read_research_doc", {"key": "all"})
+        assert any(d["key"] == "claims_ledger" and d["exists"] for d in all_docs["docs"])
 
         created = _call_tool(
             base,
@@ -250,7 +255,7 @@ def test_mcp_stdio_standalone_and_live_proxy(tmp_path: Path) -> None:
         assert len(lines) == 3
         r_init, r_list, r_open = (json.loads(line) for line in lines)
         assert r_init["result"]["serverInfo"]["name"] == "rebuttal-sidecar"
-        assert len(r_list["result"]["tools"]) == 16
+        assert len(r_list["result"]["tools"]) == 18
         open_data = json.loads(r_open["result"]["content"][0]["text"])
         assert open_data["kind"] == "patent"
         proc.wait(timeout=10)

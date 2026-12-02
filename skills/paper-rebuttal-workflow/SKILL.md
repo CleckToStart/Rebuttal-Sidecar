@@ -1,0 +1,58 @@
+---
+name: paper-rebuttal-workflow
+description: Decompose peer-review comments into atomic Todo items, ground revision plans in feasible evidence, anchor manuscript edits to latexdiff hunks, audit response traceability, and draft point-to-point rebuttal letters or venue-transfer plans.
+license: MIT
+metadata:
+  author: CleckToStart
+  version: "1.0.0"
+  repository: "https://github.com/CleckToStart/Rebuttal-Sidecar"
+---
+
+# paper-rebuttal-workflow
+
+Run an auditable, stress-free peer-review revision cycle: split messy reviewer paragraphs into atomic items, map every edit to concrete manuscript changes, and deliver a calm, evidence-backed response letter (or clean venue-transfer plan).
+
+## When to Use
+
+- Receiving Major/Minor Revision or Revise-and-Resubmit reviewer reports
+- Decomposing reviewer comments into `.rebuttal_todo.json` (or a Markdown revision ledger) with exact manuscript locations
+- Auditing whether every promised revision actually exists in the manuscript diff (`diff.tex` / `latexdiff`)
+- Writing point-to-point Markdown or LaTeX rebuttal letters, or planning a resubmission transfer after rejection
+
+## Workflow Steps
+
+### 1. Atomic Comment Decomposition & Triage
+
+Never treat a multi-part reviewer paragraph as a single checkbox. Split every report into atomic IDs (`R1-C1`, `R1-C2`, `R2-C1`, ...):
+
+- Classify each item by **priority (`Major / Minor / Clarification`)** and **action type (`New Experiment / Analysis & Discussion / Text Clarification / Correction / Polite Boundary`)**.
+- Search the manuscript `.tex` source to anchor every item to an exact **`target_location`** (section, file, paragraph, equation, or table — e.g., `Section 3.2, Eq. (4)`).
+- Surface cross-reviewer conflicts early (e.g., R1 wants deeper derivation while R2 wants shorter exposition) and propose a balanced resolution.
+
+### 2. Evidence-Grounded Revision Policy
+
+- **Promise only what can be verified**: Never promise unexecuted experiments, fabricated metrics, or future results inside a rebuttal letter.
+- **No defensive escalation**: Acknowledge valid gaps directly, lead with the concrete fix or empirical finding, and quote the exact modified location so reviewers do not have to hunt.
+- **Keep ledger synced**: Update `docs/claims_ledger.md` and `docs/todo.md` whenever revision experiments add new results or narrow claims.
+
+### 3. Diff-Linkage & Traceability Audit
+
+Before finalizing any rebuttal package, audit bidirectional traceability between **Revisions** and **Response Claims**:
+
+- **Zero unlinked claims**: Every Todo marked revised must cite the concrete change (`latexdiff` Hunk IDs `H1, H2, ...` when available, or explicit old→new diff summary).
+- **Zero silent major edits**: Any substantial `diff` block in the revised manuscript should belong to at least one tracked reviewer Todo (or an explicitly documented author cleanup) rather than unexplained churn.
+- Check that no new numbers disagree with `datas/README.md` or `docs/claims_ledger.md`.
+
+### 4. Point-to-Point Response Letter & Rejection Transfer
+
+- **Response Letter (Markdown & LaTeX)**: Organize cleanly by Reviewer, quoting concise comment summaries, stating the direct action taken, linking exact manuscript locations/diff anchors, and properly escaping LaTeX special characters (`_`, `%`, `&`, `#`, `$`).
+- **Venue Transfer after Rejection**: Create a fresh submission folder under `docs/manuscripts/<NewJournal>_manuscript/` (or `<Journal>_manuscript_r2/`), keep the old submitted baseline cleanly preserved in Git tag/`_archive/`, and carry unresolved reviewer objections into the new draft's checklist so you never resubmit unfixed flaws.
+
+## Optional Rebuttal-Sidecar MCP Acceleration
+
+This skill runs **100% standalone** via `.rebuttal_todo.json`, `git diff` / `latexdiff`, and Markdown/LaTeX files. When `rebuttal-sidecar` MCP is connected, you unlock full native desktop synchronization:
+
+1. Inspect state with `list_paper_manuscripts` and `list_review_todos(include_hunks=true)`.
+2. Sync atomic items and bind diff hunk IDs (`linked_hunks=["H1", "H3"]`) via `upsert_review_todo` / `delete_review_todo`.
+3. Run sandboxed compilation (`trigger_latex_compile`) so Diff PDF, Clean PDF, and `[R1-C1]` margin-tagged marked manuscript stay cleanly updated without touching repo files.
+4. Generate linked Markdown/LaTeX point-to-point letters via `export_rebuttal_letter(include_diff_refs=true)` and sync overarching takeaways to `save_research_doc`.

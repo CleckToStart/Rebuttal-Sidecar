@@ -18,7 +18,7 @@ from docx_engine import export_markdown_to_docx
 from patent_manager import ensure_demo_patent
 from patent_timeline import collect_all_patent_alerts
 from patent_vcs import create_snapshot, list_snapshots
-from scanner import list_baselines
+from scanner import list_baselines, read_research_doc, save_research_doc, scan_research_docs
 from todo_manager import compute_rebuttal_linkage
 
 MCP_PROTOCOL_LATEST = "2025-03-26"
@@ -317,6 +317,27 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "read_research_doc",
+        "description": "Read one or all of the three core research documents under docs/ (master_design.md, claims_ledger.md, todo.md) in the open paper workspace.",
+        "inputSchema": _obj_schema(
+            {
+                "key": _str_prop("Target core document key or 'all'.", enum=["all", "master_design", "claims_ledger", "todo"]),
+            }
+        ),
+    },
+    {
+        "name": "save_research_doc",
+        "description": "Write or template-initialize one of the three core research documents under docs/ (master_design.md, claims_ledger.md, todo.md) and refresh the UI.",
+        "inputSchema": _obj_schema(
+            {
+                "key": _str_prop("Target core document key.", enum=["master_design", "claims_ledger", "todo"]),
+                "content": _str_prop("Full Markdown content to write atomically (omit when init_template=true)."),
+                "init_template": _bool_prop("Initialize from the canonical starter template if the file does not exist yet."),
+            },
+            required=["key"],
+        ),
+    },
+    {
         "name": "get_patent_overview",
         "description": "Get active patent metadata, documents, figures, snapshot history, reference numeral check, lifecycle stage, and CNIPA fee schedule.",
         "inputSchema": _obj_schema({}),
@@ -429,6 +450,8 @@ PAPER_TOOL_NAMES = {
     "delete_review_todo",
     "export_rebuttal_letter",
     "trigger_latex_compile",
+    "read_research_doc",
+    "save_research_doc",
 }
 
 PATENT_TOOL_NAMES = {
@@ -600,6 +623,8 @@ class McpServer:
             "delete_review_todo": self._tool_delete_review_todo,
             "export_rebuttal_letter": self._tool_export_rebuttal_letter,
             "trigger_latex_compile": self._tool_trigger_latex_compile,
+            "read_research_doc": self._tool_read_research_doc,
+            "save_research_doc": self._tool_save_research_doc,
             "get_patent_overview": self._tool_get_patent_overview,
             "read_patent_document": self._tool_read_patent_document,
             "save_patent_markdown": self._tool_save_patent_markdown,
@@ -708,6 +733,39 @@ class McpServer:
             "baselines": baselines,
             "research_docs": ws_payload.get("research_docs", []),
         }
+
+    def _tool_read_research_doc(self, args: dict[str, Any]) -> dict:
+        with self.app._state_lock:
+            ws = self.app.workspace
+        if not ws:
+            raise ValueError("当前未打开论文工作区，请先调用 open_project 打开项目目录")
+        key = str(args.get("key") or "all").strip()
+        if key == "all":
+            return {
+                "project_root": str(ws.project_root),
+                "docs": [read_research_doc(ws.project_root, k) for k in ("master_design", "claims_ledger", "todo")],
+            }
+        return read_research_doc(ws.project_root, key)
+
+    def _tool_save_research_doc(self, args: dict[str, Any]) -> dict:
+        with self.app._state_lock:
+            ws = self.app.workspace
+        if not ws:
+            raise ValueError("当前未打开论文工作区，请先调用 open_project 打开项目目录")
+        key = str(args.get("key") or "").strip()
+        init_tpl = bool(args.get("init_template", False))
+        raw_content = args.get("content") if "content" in args else None
+        doc = save_research_doc(
+            ws.project_root,
+            key,
+            content=str(raw_content) if raw_content is not None else None,
+            init_template=init_tpl,
+        )
+        docs_meta = scan_research_docs(ws.project_root)
+        with self.app._state_lock:
+            self.app.workspace_info["research_docs"] = docs_meta
+        self.app.broker.publish("WORKSPACE_UPDATED", self.app.get_workspace_payload())
+        return {"doc": doc, "research_docs": docs_meta}
 
     def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:
         name, mdir = self._resolve_manuscript(args)
