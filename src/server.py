@@ -9,6 +9,7 @@ import mimetypes
 import os
 import queue
 import secrets
+import shutil
 import socketserver
 import subprocess
 import threading
@@ -23,7 +24,14 @@ from bottle import Bottle, HTTPResponse, request, response
 from companion_templates import COMPANION_TEMPLATES, create_companion_file, read_companion_content
 from config import AppConfig
 from demo_workspace import ensure_demo_workspace
-from diff_engine import CompileCoordinator
+from diff_engine import (
+    CompileCoordinator,
+    CompileError,
+    annotate_diff_tex_with_tags,
+    build_annotated_diff_pdf,
+    extract_diff_hunks,
+    get_manuscript_diff_tex_path,
+)
 from docx_engine import export_markdown_to_docx
 from mcp_server import (
     McpServer,
@@ -57,7 +65,7 @@ from scanner import (
 )
 from terminal_manager import TerminalManager
 from tex_installer import CTAN_MIRRORS, TexInstallerManager
-from todo_manager import VALID_ENGINES, TodoManager
+from todo_manager import VALID_ENGINES, TodoManager, compute_rebuttal_linkage
 from watcher import ManuscriptWatcher, PatentWatcher
 
 MIME_OVERRIDES = {
@@ -380,6 +388,14 @@ class SidecarApp:
             self.broker.publish("PATENT_UPDATED", full)
         return full
 
+    def _load_manuscript_hunks(self, manuscript_name: str) -> tuple[Path, Path | None, list[dict]]:
+        mdir = self._manuscript_dir(manuscript_name)
+        with self._state_lock:
+            ws = self.workspace
+        diff_tex = get_manuscript_diff_tex_path(ws, manuscript_name) if ws else None
+        hunks = extract_diff_hunks(diff_tex) if diff_tex else []
+        return mdir, diff_tex, hunks
+
     def _manuscript_dir(self, name: str) -> Path:
         with self._state_lock:
             ws = self.workspace
@@ -633,11 +649,28 @@ class SidecarApp:
         def export_todos():
             name = _qstr("manuscript")
             fmt = _qstr("format", "md").lower()
+            fmt = fmt if fmt in ("md", "tex") else "md"
+            include_refs = _qstr("include_diff_refs").lower() in ("1", "true", "yes")
+            raw_pm = _qstr("page_map")
+            page_map = None
+            if raw_pm:
+                try:
+                    parsed = json.loads(raw_pm)
+                    if isinstance(parsed, dict):
+                        page_map = {str(k): int(v) for k, v in parsed.items() if str(v).isdigit()}
+                except (ValueError, TypeError):
+                    page_map = None
             try:
-                mdir = self._manuscript_dir(name)
+                mdir, _diff_tex, hunks = self._load_manuscript_hunks(name)
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response({"error": str(exc)}, status=400)
-            content = self.todo_mgr.export_response_letter(mdir, fmt=fmt if fmt in ("md", "tex") else "md")
+            content = self.todo_mgr.export_response_letter(
+                mdir,
+                fmt=fmt,
+                hunks=hunks,
+                page_map=page_map,
+                include_diff_refs=include_refs,
+            )
             return _json_response({"manuscript": name, "format": fmt, "content": content})
 
         @app.post("/api/todos/export/save")
@@ -646,9 +679,22 @@ class SidecarApp:
             name = str(body.get("manuscript") or self.active_manuscript).strip()
             fmt = str(body.get("format") or "md").strip().lower()
             fmt = fmt if fmt in ("md", "tex") else "md"
+            include_refs = bool(body.get("include_diff_refs", False))
+            raw_pm = body.get("page_map")
+            page_map = (
+                {str(k): int(v) for k, v in raw_pm.items() if isinstance(v, int)}
+                if isinstance(raw_pm, dict)
+                else None
+            )
             try:
-                mdir = self._manuscript_dir(name)
-                content = self.todo_mgr.export_response_letter(mdir, fmt=fmt)
+                mdir, _diff_tex, hunks = self._load_manuscript_hunks(name)
+                content = self.todo_mgr.export_response_letter(
+                    mdir,
+                    fmt=fmt,
+                    hunks=hunks,
+                    page_map=page_map,
+                    include_diff_refs=include_refs,
+                )
                 default_name = f"response_letter_{name}.{fmt}"
                 ft = ("LaTeX 文件 (*.tex)", "所有文件 (*.*)") if fmt == "tex" else ("Markdown 文件 (*.md)", "所有文件 (*.*)")
                 out_path = self._resolve_export_target(
@@ -864,6 +910,188 @@ class SidecarApp:
                     "Cache-Control": "no-store",
                 },
             )
+
+        @app.get("/api/diff/hunks")
+        def get_diff_hunks():
+            name = _qstr("manuscript", self.active_manuscript)
+            try:
+                mdir, diff_tex, hunks = self._load_manuscript_hunks(name)
+            except (ValueError, FileNotFoundError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+            todo_doc = self.todo_mgr.load(mdir)
+            linkage = compute_rebuttal_linkage(todo_doc["items"], hunks)
+            return _json_response(
+                {
+                    "manuscript": name,
+                    "has_diff_tex": diff_tex is not None,
+                    "hunks": hunks,
+                    "linkage": linkage,
+                }
+            )
+
+        @app.post("/api/pdf/export")
+        def post_export_paper():
+            body = request.json or {}
+            name = str(body.get("manuscript") or self.active_manuscript).strip()
+            kind = str(body.get("kind") or "diff_pdf").strip().lower()
+            annotate_tags = bool(body.get("annotate_tags", False))
+            letter_fmt = str(body.get("letter_format") or "md").strip().lower()
+            letter_fmt = letter_fmt if letter_fmt in ("md", "tex") else "md"
+            include_refs = bool(body.get("include_diff_refs", True))
+            raw_pm = body.get("page_map")
+            page_map = (
+                {str(k): int(v) for k, v in raw_pm.items() if isinstance(v, int)}
+                if isinstance(raw_pm, dict)
+                else {}
+            )
+
+            try:
+                mdir, diff_tex, hunks = self._load_manuscript_hunks(name)
+                with self._state_lock:
+                    ws = self.workspace
+                if not ws:
+                    raise ValueError("No workspace opened")
+                status = self.coordinator.get_status(name, ws=ws)
+                todo_doc = self.todo_mgr.load(mdir)
+                linkage = compute_rebuttal_linkage(todo_doc["items"], hunks, page_map=page_map)
+                hunk_to_revs = linkage["hunk_to_todos"]
+
+                def _resolve_diff_artifacts() -> tuple[Path | None, Path | None]:
+                    pdf_src = Path(status["diff_pdf"]) if status.get("diff_pdf") and Path(status["diff_pdf"]).is_file() else None
+                    tex_src = diff_tex
+                    if annotate_tags and diff_tex is not None and hunk_to_revs:
+                        if kind in ("diff_pdf", "bundle"):
+                            engine = status.get("engine") or todo_doc.get("engine") or "auto"
+                            tagged_pdf, tagged_tex = build_annotated_diff_pdf(
+                                ws=ws,
+                                manuscript_name=name,
+                                hunk_to_reviewers=hunk_to_revs,
+                                engine=engine,
+                                compiler_settings=self.config.compiler,
+                            )
+                            return tagged_pdf, tagged_tex
+                        annotated_str = annotate_diff_tex_with_tags(
+                            diff_tex.read_text(encoding="utf-8", errors="replace"),
+                            hunks,
+                            hunk_to_revs,
+                        )
+                        tagged_tmp = diff_tex.with_name("diff_tagged.tex")
+                        tagged_tmp.write_text(annotated_str, encoding="utf-8")
+                        return pdf_src, tagged_tmp
+                    return pdf_src, tex_src
+
+                if kind == "bundle":
+                    explicit = str(body.get("output_path", "")).strip()
+                    if explicit:
+                        bundle_dir = Path(explicit).expanduser().resolve()
+                    elif body.get("pick_save_path") and self.folder_dialog_fn:
+                        picked = self.folder_dialog_fn()
+                        if not picked:
+                            return _json_response({"cancelled": True})
+                        bundle_dir = (Path(picked).expanduser().resolve() / f"rebuttal_bundle_{name}").resolve()
+                    else:
+                        bundle_dir = (mdir / f"rebuttal_bundle_{name}").resolve()
+
+                    bundle_dir.mkdir(parents=True, exist_ok=True)
+                    exported_files: list[str] = []
+
+                    marked_pdf, marked_tex = _resolve_diff_artifacts()
+                    if marked_pdf and marked_pdf.is_file():
+                        dst = bundle_dir / f"{name}_marked.pdf"
+                        shutil.copy2(marked_pdf, dst)
+                        exported_files.append(str(dst))
+                    if marked_tex and marked_tex.is_file():
+                        dst = bundle_dir / f"{name}_diff.tex"
+                        shutil.copy2(marked_tex, dst)
+                        exported_files.append(str(dst))
+
+                    clean_str = status.get("clean_pdf", "")
+                    if clean_str and Path(clean_str).is_file():
+                        dst = bundle_dir / f"{name}_clean.pdf"
+                        shutil.copy2(clean_str, dst)
+                        exported_files.append(str(dst))
+
+                    letter_text = self.todo_mgr.export_response_letter(
+                        mdir,
+                        fmt=letter_fmt,
+                        hunks=hunks,
+                        page_map=page_map,
+                        include_diff_refs=include_refs,
+                    )
+                    letter_dst = bundle_dir / f"response_letter_{name}.{letter_fmt}"
+                    letter_dst.write_text(letter_text, encoding="utf-8")
+                    exported_files.append(str(letter_dst))
+
+                    trace_dst = bundle_dir / "revision_trace_map.json"
+                    trace_payload = {
+                        "manuscript": name,
+                        "annotated_pdf_tags": bool(annotate_tags and hunk_to_revs),
+                        "page_map": page_map,
+                        "linkage_summary": linkage["summary"],
+                        "hunks": [
+                            {k: v for k, v in h.items() if k not in ("span_start", "span_end", "in_math")}
+                            for h in hunks
+                        ],
+                        "hunk_to_todos": hunk_to_revs,
+                        "unlinked_revised_todos": linkage["unlinked_revised_todos"],
+                        "orphan_hunks": linkage["orphan_hunks"],
+                    }
+                    trace_dst.write_text(json.dumps(trace_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                    exported_files.append(str(trace_dst))
+                    return _json_response(
+                        {
+                            "cancelled": False,
+                            "exported_path": str(bundle_dir),
+                            "files": exported_files,
+                        }
+                    )
+
+                if kind == "clean_pdf":
+                    clean_str = status.get("clean_pdf", "")
+                    if not clean_str or not Path(clean_str).is_file():
+                        raise FileNotFoundError("尚未生成 Clean PDF，请先执行一次编译。")
+                    src_path = Path(clean_str)
+                    out_path = self._resolve_export_target(
+                        body=body,
+                        default_dir=mdir,
+                        default_filename=f"{name}_clean.pdf",
+                        required_ext=".pdf",
+                        file_types=("PDF 文档 (*.pdf)", "所有文件 (*.*)"),
+                    )
+                elif kind == "diff_tex":
+                    _, marked_tex = _resolve_diff_artifacts()
+                    if not marked_tex or not marked_tex.is_file():
+                        raise FileNotFoundError("尚未生成带修改痕迹的 diff.tex，请先选择历史基准并执行 Diff 编译。")
+                    src_path = marked_tex
+                    out_path = self._resolve_export_target(
+                        body=body,
+                        default_dir=mdir,
+                        default_filename=f"{name}_diff.tex",
+                        required_ext=".tex",
+                        file_types=("LaTeX 源码 (*.tex)", "所有文件 (*.*)"),
+                    )
+                elif kind == "diff_pdf":
+                    marked_pdf, _ = _resolve_diff_artifacts()
+                    if not marked_pdf or not marked_pdf.is_file():
+                        raise FileNotFoundError("尚未生成带修改痕迹的 Diff PDF，请先选择历史基准并执行 Diff 编译。")
+                    src_path = marked_pdf
+                    out_path = self._resolve_export_target(
+                        body=body,
+                        default_dir=mdir,
+                        default_filename=f"{name}_marked.pdf",
+                        required_ext=".pdf",
+                        file_types=("PDF 文档 (*.pdf)", "所有文件 (*.*)"),
+                    )
+                else:
+                    return _json_response({"error": f"Unsupported paper export kind: {kind}"}, status=400)
+
+                if out_path is None:
+                    return _json_response({"cancelled": True})
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_path, out_path)
+                return _json_response({"cancelled": False, "exported_path": str(out_path), "files": [str(out_path)]})
+            except (ValueError, FileNotFoundError, CompileError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
 
         @app.get("/api/events")
         def sse_events():

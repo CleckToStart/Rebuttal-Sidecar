@@ -816,6 +816,11 @@ def _hydrate_from_disk(ws: WorkspacePaths, manuscript_name: str) -> dict | None:
     if not diff_pdf or not Path(diff_pdf).is_file():
         diff_pdf = ""
 
+    diff_tex = meta.get("diff_tex", "")
+    if not diff_tex or not Path(diff_tex).is_file():
+        cand_diff_tex = root / "build_diff" / "diff.tex"
+        diff_tex = str(cand_diff_tex) if cand_diff_tex.is_file() else ""
+
     companions = _existing_companion_pdfs(meta.get("companion_pdfs"))
     for tex in manuscript_dir.glob("*.tex"):
         if tex.name not in companions:
@@ -850,6 +855,7 @@ def _hydrate_from_disk(ws: WorkspacePaths, manuscript_name: str) -> dict | None:
         "has_diff": bool(diff_pdf),
         "clean_pdf": clean_pdf,
         "diff_pdf": diff_pdf,
+        "diff_tex": diff_tex,
         "companion_pdfs": companions,
         "compiling_target": "",
         "errors": [],
@@ -934,6 +940,7 @@ def run_compile_job(
         shutil.copy2(built_clean, clean_pdf)
 
     diff_pdf: Path | None = None
+    diff_tex: Path | None = None
     if baseline and baseline.get("type") in ("git", "archive") and baseline.get("ref"):
         try:
             flat_old = extract_baseline(ws, manuscript_name, baseline, sandbox.old_dir)
@@ -952,6 +959,7 @@ def run_compile_job(
                     "baseline": baseline,
                     "clean_pdf": str(clean_pdf),
                     "diff_pdf": "",
+                    "diff_tex": str(diff_tex) if diff_tex and diff_tex.is_file() else "",
                     "companion_pdfs": companions,
                     "compiled_at": _utc_now_iso(),
                 },
@@ -964,6 +972,7 @@ def run_compile_job(
         "baseline": baseline,
         "clean_pdf": str(clean_pdf),
         "diff_pdf": str(diff_pdf) if diff_pdf else "",
+        "diff_tex": str(diff_tex) if diff_tex and diff_tex.is_file() else "",
         "companion_pdfs": companions,
         "compiled_at": _utc_now_iso(),
     }
@@ -999,6 +1008,7 @@ class CompileCoordinator:
             "has_diff": False,
             "clean_pdf": "",
             "diff_pdf": "",
+            "diff_tex": "",
             "companion_pdfs": {},
             "compiling_target": "",
             "errors": [],
@@ -1150,6 +1160,7 @@ class CompileCoordinator:
                     "has_diff": bool(result["diff_pdf"]),
                     "clean_pdf": result["clean_pdf"],
                     "diff_pdf": result["diff_pdf"],
+                    "diff_tex": result.get("diff_tex", ""),
                     "companion_pdfs": result.get("companion_pdfs", {}),
                     "compiling_target": "",
                     "errors": [],
@@ -1184,3 +1195,289 @@ class CompileCoordinator:
                     status = dict(prev)
                     self._statuses[name] = status
                 self._emit("COMPILE_ERROR", status)
+
+
+_DIF_CMD_RE = re.compile(r"\\(DIF(?:add|del)(?:FL)?)\s*\{")
+_SECTION_HEAD_RE = re.compile(
+    r"\\((?:sub){0,2}section)\*?(?:\[[^\]]*\])?\s*\{|\\begin\{(abstract)\}",
+    re.IGNORECASE,
+)
+_DISPLAY_MATH_RE = re.compile(
+    r"\\begin\{(equation\*?|align\*?|gather\*?|multline\*?|flalign\*?|eqnarray\*?|displaymath)\}.*?\\end\{\1\}|\\\[.*?\\\]|\$\$.*?\$\$",
+    re.DOTALL,
+)
+_TEXT_WRAPPER_RE = re.compile(r"\\(?:DIFadd(?:FL)?|DIFdel(?:FL)?|textbf|textit|emph|underline|uline|uwave|sout|mbox|textrm|text)\s*\{")
+
+
+def _find_balanced_brace(text: str, open_idx: int) -> int:
+    """Return the index of the matching closing brace for text[open_idx] == '{', or -1."""
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "{":
+        return -1
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _clean_tex_snippet(raw: str, max_len: int = 180) -> str:
+    """Strip light TeX markup and normalize whitespace for human-readable diff previews."""
+    if not raw:
+        return ""
+    s = re.sub(r"(?<!\\)%[^\n]*", " ", raw)
+    # Unwrap simple formatting/diff wrappers iteratively
+    for _ in range(4):
+        m = _TEXT_WRAPPER_RE.search(s)
+        if not m:
+            break
+        open_idx = s.find("{", m.start())
+        close_idx = _find_balanced_brace(s, open_idx)
+        if close_idx < 0:
+            break
+        s = s[: m.start()] + s[open_idx + 1 : close_idx] + s[close_idx + 1 :]
+    s = re.sub(r"\\(?:cite[a-zA-Z*]*|[cC]?ref|eqref|autoref|label)\{[^}]*\}", "", s)
+    s = re.sub(r"\\([&%$#_])", r"\1", s)
+    s = re.sub(r"\\[a-zA-Z@]+\*?", " ", s)
+    s = s.replace("{", "").replace("}", "")
+    s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > max_len:
+        s = s[: max_len - 1].rstrip() + "…"
+    return s
+
+
+def _make_search_needle(added: str, deleted: str) -> str:
+    """Extract a concise plain-text needle present in rendered diff.pdf for PDF.js page matching."""
+    src = added or deleted
+    if not src:
+        return ""
+    cleaned = re.sub(r"\[DEL:\s*|\]|…$", "", src).strip()
+    # Prefer longest clean multi-word fragment (at least 10 chars, no weird symbols)
+    words = [w for w in cleaned.split() if len(w) >= 2]
+    if len(words) >= 3:
+        needle = " ".join(words[:7])
+    else:
+        needle = cleaned
+    return needle[:72].strip()
+
+
+def get_manuscript_diff_tex_path(ws: WorkspacePaths, manuscript_name: str) -> Path | None:
+    """Return sandbox build_diff/diff.tex path for a manuscript if it exists on disk."""
+    root = _sandbox_root(ws, manuscript_name)
+    cand = root / "build_diff" / "diff.tex"
+    if cand.is_file():
+        return cand
+    meta = _load_compile_meta(root)
+    raw = str(meta.get("diff_tex", "")).strip()
+    if raw and Path(raw).is_file():
+        return Path(raw)
+    return None
+
+
+def extract_diff_hunks(diff_tex_path: Path) -> list[dict]:
+    """Parse \\DIFadd / \\DIFdel spans from diff.tex, coalescing replace pairs and tracking section context."""
+    text = diff_tex_path.read_text(encoding="utf-8", errors="replace")
+    doc_m = re.search(r"\\begin\{document\}", text)
+    body_start = doc_m.end() if doc_m else 0
+    end_m = re.search(r"\\end\{document\}", text[body_start:])
+    body_end = (body_start + end_m.start()) if end_m else len(text)
+
+    # Collect section headings ordered by offset
+    headings: list[tuple[int, str]] = []
+    for hm in _SECTION_HEAD_RE.finditer(text, body_start, body_end):
+        if hm.group(2):
+            headings.append((hm.start(), "Abstract"))
+            continue
+        open_idx = text.find("{", hm.start())
+        close_idx = _find_balanced_brace(text, open_idx)
+        if close_idx > open_idx:
+            sec_title = _clean_tex_snippet(text[open_idx + 1 : close_idx], max_len=80)
+            if sec_title:
+                prefix = hm.group(1).capitalize()
+                headings.append((hm.start(), f"{prefix}: {sec_title}"))
+
+    def _section_at(pos: int) -> str:
+        cur = "Document"
+        for h_pos, h_title in headings:
+            if h_pos <= pos:
+                cur = h_title
+            else:
+                break
+        return cur
+
+    math_spans = [(mm.start(), mm.end()) for mm in _DISPLAY_MATH_RE.finditer(text, body_start, body_end)]
+
+    def _in_display_math(pos: int) -> bool:
+        for ms, me in math_spans:
+            if ms <= pos < me:
+                return True
+        return False
+
+    # Collect raw DIF tokens sequentially (skipping nested DIF calls inside outer DIF braces)
+    raw_ops: list[dict] = []
+    pos = body_start
+    while pos < body_end:
+        m = _DIF_CMD_RE.search(text, pos, body_end)
+        if not m:
+            break
+        macro = m.group(1)
+        open_idx = text.find("{", m.start())
+        close_idx = _find_balanced_brace(text, open_idx)
+        if close_idx < 0:
+            pos = m.end()
+            continue
+        inner = text[open_idx + 1 : close_idx]
+        kind = "add" if macro.startswith("DIFadd") else "delete"
+        raw_ops.append(
+            {
+                "kind": kind,
+                "inner": inner,
+                "start": m.start(),
+                "end": close_idx + 1,
+            }
+        )
+        pos = close_idx + 1
+
+    # Coalesce adjacent delete -> add pairs within same paragraph
+    merged_ops: list[dict] = []
+    i = 0
+    while i < len(raw_ops):
+        cur = raw_ops[i]
+        if (
+            cur["kind"] == "delete"
+            and i + 1 < len(raw_ops)
+            and raw_ops[i + 1]["kind"] == "add"
+        ):
+            nxt = raw_ops[i + 1]
+            gap = text[cur["end"] : nxt["start"]]
+            if "\n\n" not in gap and len(gap.strip()) <= 4 and re.fullmatch(r"[\s.,;:()]*", gap):
+                merged_ops.append(
+                    {
+                        "kind": "replace",
+                        "deleted_raw": cur["inner"],
+                        "added_raw": nxt["inner"],
+                        "start": cur["start"],
+                        "end": nxt["end"],
+                    }
+                )
+                i += 2
+                continue
+        merged_ops.append(
+            {
+                "kind": cur["kind"],
+                "deleted_raw": cur["inner"] if cur["kind"] == "delete" else "",
+                "added_raw": cur["inner"] if cur["kind"] == "add" else "",
+                "start": cur["start"],
+                "end": cur["end"],
+            }
+        )
+        i += 1
+
+    hunks: list[dict] = []
+    for idx, op in enumerate(merged_ops, start=1):
+        deleted = _clean_tex_snippet(op["deleted_raw"])
+        added = _clean_tex_snippet(op["added_raw"])
+        if not deleted and not added:
+            continue
+        hunks.append(
+            {
+                "id": f"H{len(hunks) + 1}",
+                "section": _section_at(op["start"]),
+                "kind": op["kind"],
+                "deleted": deleted,
+                "added": added,
+                "search_needle": _make_search_needle(added, deleted),
+                "line": text.count("\n", 0, op["start"]) + 1,
+                "span_start": op["start"],
+                "span_end": op["end"],
+                "in_math": _in_display_math(op["start"]),
+            }
+        )
+    return hunks
+
+
+def annotate_diff_tex_with_tags(
+    diff_tex_text: str,
+    hunks: list[dict],
+    hunk_to_reviewers: dict[str, list[str]],
+) -> str:
+    """Inject non-intrusive superscript [R1-C1] tags alongside linked diff hunks."""
+    inserts: list[tuple[int, str]] = []
+    for h in hunks:
+        if h.get("in_math"):
+            continue
+        revs = hunk_to_reviewers.get(h["id"]) or []
+        if not revs:
+            continue
+        safe_tags = ",".join(re.sub(r"[\\{}$&#%_~^]", "", str(r)).strip() for r in revs if str(r).strip())
+        if not safe_tags:
+            continue
+        inserts.append((int(h["span_start"]), f"{{\\protect\\RebuttalTag{{{safe_tags}}}}}"))
+
+    out = diff_tex_text
+    if inserts:
+        for offset, snippet in sorted(inserts, key=lambda x: x[0], reverse=True):
+            out = out[:offset] + snippet + out[offset:]
+
+    if "\\RebuttalTag" not in out:
+        return out
+    # Define \RebuttalTag right before \begin{document} if not already defined
+    if "\\providecommand{\\RebuttalTag}" not in out:
+        tag_def = (
+            "\\IfFileExists{xcolor.sty}{\\usepackage{xcolor}}{}\n"
+            "\\providecommand{\\RebuttalTag}[1]{\\textsuperscript{\\textcolor{teal}{\\textbf{\\scriptsize[#1]}}}}\n"
+        )
+        m_doc = re.search(r"\\begin\{document\}", out)
+        if m_doc:
+            out = out[: m_doc.start()] + tag_def + out[m_doc.start() :]
+        else:
+            out = tag_def + out
+    return out
+
+
+def build_annotated_diff_pdf(
+    ws: WorkspacePaths,
+    manuscript_name: str,
+    hunk_to_reviewers: dict[str, list[str]],
+    engine: str,
+    compiler_settings: dict | None = None,
+) -> tuple[Path, Path]:
+    """Compile an annotated diff_tagged.tex with [R1-C1] badges and return (pdf_path, tex_path)."""
+    root = _sandbox_root(ws, manuscript_name)
+    build_diff = root / "build_diff"
+    diff_tex = build_diff / "diff.tex"
+    if not diff_tex.is_file():
+        raise CompileError("请先执行一次包含对比基准的编译生成 diff.tex。")
+
+    hunks = extract_diff_hunks(diff_tex)
+    annotated = annotate_diff_tex_with_tags(diff_tex.read_text(encoding="utf-8", errors="replace"), hunks, hunk_to_reviewers)
+
+    tagged_dir = build_diff / "_tagged"
+    _clear_dir(tagged_dir)
+    for item in build_diff.iterdir():
+        if item.name == "_tagged" or item.name.startswith("diff"):
+            continue
+        dst = tagged_dir / item.name
+        if item.is_dir():
+            if item.name.lower() in ASSET_DIR_NAMES:
+                _link_or_copy_dir(item, dst)
+            else:
+                shutil.copytree(item, dst)
+        elif item.is_file():
+            shutil.copy2(item, dst)
+
+    tagged_tex = tagged_dir / "diff_tagged.tex"
+    tagged_tex.write_text(annotated, encoding="utf-8")
+    resolved_engine = engine if engine in ("xelatex", "pdflatex", "lualatex") else detect_tex_engine(annotated)
+    tagged_pdf = compile_tex_file(tagged_tex, resolved_engine, compiler_settings)
+    return tagged_pdf, tagged_tex

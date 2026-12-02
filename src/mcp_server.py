@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from demo_workspace import ensure_demo_workspace
+from diff_engine import extract_diff_hunks, get_manuscript_diff_tex_path
 from docx_engine import export_markdown_to_docx
 from patent_manager import ensure_demo_patent
 from patent_timeline import collect_all_patent_alerts
 from patent_vcs import create_snapshot, list_snapshots
 from scanner import list_baselines
+from todo_manager import compute_rebuttal_linkage
 
 MCP_PROTOCOL_LATEST = "2025-03-26"
 MCP_PROTOCOL_SUPPORTED = ("2025-03-26", "2024-11-05")
@@ -249,12 +251,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "list_review_todos",
-        "description": "List reviewer comment Todo items for a manuscript, with optional reviewer/status filters.",
+        "description": "List reviewer comment Todo items for a manuscript, with optional reviewer/status filters and Diff hunk linkage audit.",
         "inputSchema": _obj_schema(
             {
                 "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
                 "reviewer": _str_prop("Optional exact reviewer name filter, e.g. 'Reviewer #1'."),
                 "status": _str_prop("Optional status filter.", enum=["pending", "agent_done", "verified"]),
+                "include_hunks": {"type": "boolean", "description": "When true, also return parsed diff_hunks (H1, H2, ...) and linkage audit."},
             }
         ),
     },
@@ -270,6 +273,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "target_location": _str_prop("Target section/line/figure, e.g. 'Section 4.2, Eq. 3'."),
                 "status": _str_prop("Todo status.", enum=["pending", "agent_done", "verified"]),
                 "response_draft": _str_prop("Drafted rebuttal response text."),
+                "linked_hunks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of latexdiff hunk IDs (e.g. ['H1', 'H3']) implementing this revision.",
+                },
             }
         ),
     },
@@ -291,6 +299,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             {
                 "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
                 "format": _str_prop("Output format.", enum=["md", "tex"]),
+                "include_diff_refs": {"type": "boolean", "description": "Include linked Diff revision excerpts and locations for each comment."},
             }
         ),
     },
@@ -626,20 +635,32 @@ class McpServer:
     def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:
         name, mdir = self._resolve_manuscript(args)
         doc = self.app.todo_mgr.load(mdir)
-        items = list(doc.get("items", []))
+        all_items = list(doc.get("items", []))
+        items = list(all_items)
         rev_filter = str(args.get("reviewer", "")).strip()
         status_filter = str(args.get("status", "")).strip()
         if rev_filter:
             items = [i for i in items if i.get("reviewer") == rev_filter]
         if status_filter:
             items = [i for i in items if i.get("status") == status_filter]
-        return {
+        payload: dict[str, Any] = {
             "manuscript": name,
             "active_baseline": doc.get("active_baseline"),
             "engine": doc.get("engine", "auto"),
             "count": len(items),
             "items": items,
         }
+        diff_tex = get_manuscript_diff_tex_path(self.app.workspace, name) if self.app.workspace else None
+        hunks = extract_diff_hunks(diff_tex) if diff_tex else []
+        linkage = compute_rebuttal_linkage(all_items, hunks)
+        payload["linkage_summary"] = linkage["summary"]
+        if args.get("include_hunks"):
+            payload["diff_hunks"] = [
+                {k: v for k, v in h.items() if k not in ("span_start", "span_end", "in_math")}
+                for h in hunks
+            ]
+            payload["linkage"] = linkage
+        return payload
 
     def _tool_upsert_review_todo(self, args: dict[str, Any]) -> dict:
         _, mdir = self._resolve_manuscript(args)
@@ -648,7 +669,7 @@ class McpServer:
         existing_ids = {i["id"] for i in doc.get("items", [])}
         patch = {
             k: args[k]
-            for k in ("reviewer", "summary", "target_location", "status", "response_draft")
+            for k in ("reviewer", "summary", "target_location", "status", "response_draft", "linked_hunks")
             if k in args and args[k] is not None
         }
         if item_id and item_id in existing_ids:
@@ -675,7 +696,15 @@ class McpServer:
         name, mdir = self._resolve_manuscript(args)
         fmt = str(args.get("format", "md")).strip().lower()
         fmt = fmt if fmt in ("md", "tex") else "md"
-        content = self.app.todo_mgr.export_response_letter(mdir, fmt=fmt)
+        include_refs = bool(args.get("include_diff_refs", False))
+        diff_tex = get_manuscript_diff_tex_path(self.app.workspace, name) if (include_refs and self.app.workspace) else None
+        hunks = extract_diff_hunks(diff_tex) if diff_tex else []
+        content = self.app.todo_mgr.export_response_letter(
+            mdir,
+            fmt=fmt,
+            hunks=hunks,
+            include_diff_refs=include_refs,
+        )
         return {"manuscript": name, "format": fmt, "content": content}
 
     def _tool_trigger_latex_compile(self, args: dict[str, Any]) -> dict:
