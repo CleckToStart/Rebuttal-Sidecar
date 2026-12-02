@@ -208,6 +208,7 @@ class SidecarApp:
         self.workspace_info: dict = self._empty_workspace_info()
         self.active_manuscript: str = ""
         self.active_patent_dir: str = ""
+        self.on_modules_changed: Callable[[dict], None] | None = None
 
         self._term_token: str = secrets.token_urlsafe(24)
         self.mcp_server = McpServer(self)
@@ -220,18 +221,37 @@ class SidecarApp:
         self.bottle = Bottle()
         self._register_routes()
 
-        startup_ws = initial_workspace or self.config.last_workspace
-        if startup_ws and Path(startup_ws).is_dir():
+        if initial_workspace and Path(initial_workspace).is_dir() and not self.is_module_enabled("paper") and self.is_module_enabled("patent"):
             try:
-                self.open_workspace(startup_ws, emit_event=False)
+                self.open_patent(initial_workspace, emit_event=False)
             except OSError:
                 pass
+        else:
+            startup_ws = initial_workspace or self.config.last_workspace
+            if self.is_module_enabled("paper") and startup_ws and Path(startup_ws).is_dir():
+                try:
+                    self.open_workspace(startup_ws, emit_event=False)
+                except OSError:
+                    pass
 
-        if self.config.last_patent and Path(self.config.last_patent).is_dir():
-            try:
-                self.open_patent(self.config.last_patent, emit_event=False)
-            except OSError:
-                pass
+            if self.is_module_enabled("patent") and self.config.last_patent and Path(self.config.last_patent).is_dir():
+                try:
+                    self.open_patent(self.config.last_patent, emit_event=False)
+                except OSError:
+                    pass
+
+    def is_module_installed(self, name: str) -> bool:
+        return self.config.is_module_installed(name)
+
+    def is_module_enabled(self, name: str) -> bool:
+        return self.config.is_module_enabled(name)
+
+    def get_features_payload(self) -> dict:
+        return self.config.get_features_payload()
+
+    def _module_disabled_response(self, mod: str) -> HTTPResponse:
+        label = "论文返修管理" if mod == "paper" else "专利管理"
+        return _json_response({"error": f"{label}模块未启用或未安装"}, status=403)
 
     def _on_sse_client_count_changed(self, count: int) -> None:
         if count > 0:
@@ -354,7 +374,7 @@ class SidecarApp:
             **core,
             "patent_history": self.config.patent_history,
             "reminders": self._reminders_view(),
-            "alerts": collect_all_patent_alerts(self.config),
+            "alerts": collect_all_patent_alerts(self.config) if self.is_module_enabled("patent") else [],
         }
 
     def open_patent(
@@ -381,7 +401,7 @@ class SidecarApp:
             patent_type=str(meta.get("patent_type") or "invention"),
             stage=str(meta.get("stage") or "drafting"),
         )
-        if self._enable_watchers:
+        if self._enable_watchers and self.is_module_enabled("patent"):
             self.patent_watcher.configure(Path(pdir))
         full = self.get_patent_state_payload()
         if emit_event:
@@ -428,7 +448,7 @@ class SidecarApp:
             custom_name=custom_name,
         )
         compiler = self.config.compiler
-        if self._enable_watchers:
+        if self._enable_watchers and self.is_module_enabled("paper"):
             self.watcher.configure(
                 manuscripts_dir=ws.manuscripts_dir,
                 active_manuscript=active,
@@ -494,6 +514,8 @@ class SidecarApp:
 
         @app.post("/api/workspace/open")
         def post_workspace_open():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
             body = request.json or {}
             path_str = str(body.get("path", "")).strip()
             custom_name = str(body.get("name", "")).strip()
@@ -538,6 +560,8 @@ class SidecarApp:
 
         @app.post("/api/workspace/demo")
         def post_workspace_demo():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
             demo_root = ensure_demo_workspace()
             return _json_response(self.open_workspace(str(demo_root)))
 
@@ -675,6 +699,8 @@ class SidecarApp:
 
         @app.post("/api/todos/export/save")
         def post_save_todos_export():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
             body = request.json or {}
             name = str(body.get("manuscript") or self.active_manuscript).strip()
             fmt = str(body.get("format") or "md").strip().lower()
@@ -737,15 +763,73 @@ class SidecarApp:
                     "desktop_shell": bool(self.folder_dialog_fn),
                     "active_workbench": self.config.active_workbench,
                     "close_action": self.config.close_action,
-                    "patent_alerts": collect_all_patent_alerts(self.config),
+                    "features": self.get_features_payload(),
+                    "patent_alerts": collect_all_patent_alerts(self.config) if self.is_module_enabled("patent") else [],
                 }
             )
+
+        @app.put("/api/settings/modules")
+        def put_settings_modules():
+            body = request.json or {}
+            try:
+                features = self.config.set_module_prefs(body)
+            except ValueError as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+            enabled = features["enabled"]
+            if not enabled["paper"]:
+                self.watcher.configure(None, "", False, self.config.compiler["debounce_ms"])
+                self.watcher.stop()
+            elif self._enable_watchers:
+                with self._state_lock:
+                    ws = self.workspace
+                    active_ms = self.active_manuscript
+                if ws is None and self.config.last_workspace and Path(self.config.last_workspace).is_dir():
+                    try:
+                        self.open_workspace(self.config.last_workspace, emit_event=False)
+                    except OSError:
+                        pass
+                elif ws is not None:
+                    comp = self.config.compiler
+                    self.watcher.configure(
+                        manuscripts_dir=ws.manuscripts_dir,
+                        active_manuscript=active_ms,
+                        auto_compile=comp["auto_compile"],
+                        debounce_ms=comp["debounce_ms"],
+                    )
+
+            if not enabled["patent"]:
+                self.patent_watcher.configure(None)
+                self.patent_watcher.stop()
+            elif self._enable_watchers:
+                with self._state_lock:
+                    pdir = self.active_patent_dir
+                if (not pdir or not Path(pdir).is_dir()) and self.config.last_patent and Path(self.config.last_patent).is_dir():
+                    try:
+                        self.open_patent(self.config.last_patent, emit_event=False)
+                    except OSError:
+                        pass
+                elif pdir and Path(pdir).is_dir():
+                    self.patent_watcher.configure(Path(pdir))
+
+            if callable(self.on_modules_changed):
+                try:
+                    self.on_modules_changed(features)
+                except Exception:
+                    pass
+
+            wb = self.config.active_workbench
+            self.broker.publish("SETTINGS_UPDATED", {"features": features, "active_workbench": wb})
+            return _json_response({"features": features, "active_workbench": wb})
 
         @app.put("/api/workbench")
         def put_workbench():
             body = request.json or {}
-            wb = self.config.set_active_workbench(str(body.get("workbench", "paper")).strip())
-            return _json_response({"active_workbench": wb})
+            try:
+                wb = self.config.set_active_workbench(str(body.get("workbench", "paper")).strip())
+                return _json_response({"active_workbench": wb})
+            except ValueError as exc:
+                return _json_response({"error": str(exc)}, status=400)
 
         @app.put("/api/settings/close-action")
         def put_close_action():
@@ -865,6 +949,8 @@ class SidecarApp:
 
         @app.post("/api/compile")
         def post_compile():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
             body = request.json or {}
             name = str(body.get("manuscript") or self.active_manuscript).strip()
             baseline = body["baseline"] if "baseline" in body else ...
@@ -931,6 +1017,8 @@ class SidecarApp:
 
         @app.post("/api/pdf/export")
         def post_export_paper():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
             body = request.json or {}
             name = str(body.get("manuscript") or self.active_manuscript).strip()
             kind = str(body.get("kind") or "diff_pdf").strip().lower()
@@ -1123,6 +1211,8 @@ class SidecarApp:
 
         @app.post("/api/patents/open")
         def post_patent_open():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             path_str = str(body.get("path", "")).strip()
             if not path_str:
@@ -1137,6 +1227,8 @@ class SidecarApp:
 
         @app.post("/api/patents/create")
         def post_patent_create():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             parent_dir = str(body.get("parent_dir", "")).strip()
             folder_name = str(body.get("folder_name", "")).strip()
@@ -1149,6 +1241,8 @@ class SidecarApp:
 
         @app.post("/api/patents/demo")
         def post_patent_demo():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             demo_dir = ensure_demo_patent(self.patent_mgr)
             return _json_response(self.open_patent(str(demo_dir)))
 
@@ -1208,6 +1302,8 @@ class SidecarApp:
 
         @app.put("/api/patents/markdown")
         def put_patent_markdown():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             rel = str(body.get("rel", "disclosure.md")).strip().replace("\\", "/").lstrip("/")
             content = str(body.get("content", ""))
@@ -1225,6 +1321,8 @@ class SidecarApp:
 
         @app.post("/api/patents/export-docx")
         def post_patent_export_docx():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             rel_md = str(body.get("source_md", "disclosure.md")).strip()
             out_name = str(body.get("filename", "")).strip()
@@ -1307,6 +1405,8 @@ class SidecarApp:
 
         @app.post("/api/patents/snapshots")
         def post_patent_snapshot():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             msg = str(body.get("message", "")).strip() or "chore(patent): save snapshot"
             tag = str(body.get("tag", "")).strip()
@@ -1596,6 +1696,8 @@ class SidecarApp:
 
         @app.post("/api/patents/reminders/test")
         def post_patent_reminder_test():
+            if not self.is_module_enabled("patent"):
+                return self._module_disabled_response("patent")
             body = request.json or {}
             if body.get("email_only"):
                 try:

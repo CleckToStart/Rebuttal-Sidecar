@@ -467,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--standalone", action="store_true", help="Do not proxy --mcp to a running desktop instance")
     parser.add_argument("--connect-url", default="", help="Explicit HTTP /mcp endpoint URL for --mcp proxy mode")
     parser.add_argument("--allow-multi", action="store_true", help="Allow multiple desktop GUI instances")
+    parser.add_argument("--modules", default="", help="Comma-separated enabled modules override (paper,patent)")
     args = parser.parse_args(argv)
 
     if not args.mcp:
@@ -483,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mcp:
         return run_stdio_mcp_server(
             app_factory=lambda: SidecarApp(
-                config=AppConfig(),
+                config=AppConfig(cli_modules=args.modules),
                 web_dir=web_dir,
                 initial_workspace=args.workspace,
                 enable_watchers=False,
@@ -494,7 +495,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.check_reminders:
-        summary = run_reminder_check(AppConfig(), force=False)
+        cfg = AppConfig(cli_modules=args.modules)
+        if not cfg.is_module_enabled("patent"):
+            print("Patent module disabled; skipping reminder check.", flush=True)
+            return 0
+        summary = run_reminder_check(cfg, force=False)
         print(f"Patent reminder check: checked={summary['checked']} notified={summary['notified']}", flush=True)
         return 0
 
@@ -508,24 +513,46 @@ def main(argv: list[str] | None = None) -> int:
     icon_path = _resolve_resource_path("assets/icon.ico")
 
     app = SidecarApp(
-        config=AppConfig(),
+        config=AppConfig(cli_modules=args.modules),
         web_dir=web_dir,
         initial_workspace=args.workspace,
     )
     port = app.start(host="127.0.0.1", port=args.port)
     url = f"http://127.0.0.1:{port}"
 
-    reminder_scheduler = PowerAwareReminderScheduler(
-        config=app.config,
-        on_alerts_fired=lambda _sum: app.broker.publish("PATENT_UPDATED", app.get_patent_state_payload()),
-    )
-    power_monitor = Win32PowerMonitor(on_event=lambda reason: reminder_scheduler.recalibrate(reason))
-    reminder_scheduler.start()
-    power_monitor.start()
+    reminder_scheduler: PowerAwareReminderScheduler | None = None
+    power_monitor: Win32PowerMonitor | None = None
+    reminder_lock = threading.Lock()
+
+    def _sync_patent_scheduler(features: dict | None = None) -> None:
+        nonlocal reminder_scheduler, power_monitor
+        enabled = (features or app.get_features_payload()).get("enabled", {})
+        patent_on = bool(enabled.get("patent", False))
+        with reminder_lock:
+            if patent_on:
+                if reminder_scheduler is None:
+                    reminder_scheduler = PowerAwareReminderScheduler(
+                        config=app.config,
+                        on_alerts_fired=lambda _sum: app.broker.publish("PATENT_UPDATED", app.get_patent_state_payload()),
+                    )
+                    power_monitor = Win32PowerMonitor(on_event=lambda reason: reminder_scheduler.recalibrate(reason))
+                reminder_scheduler.start()
+                power_monitor.start()
+            else:
+                if power_monitor is not None:
+                    power_monitor.stop()
+                if reminder_scheduler is not None:
+                    reminder_scheduler.stop()
+
+    app.on_modules_changed = _sync_patent_scheduler
+    _sync_patent_scheduler()
 
     def _shutdown_services() -> None:
-        power_monitor.stop()
-        reminder_scheduler.stop()
+        with reminder_lock:
+            if power_monitor is not None:
+                power_monitor.stop()
+            if reminder_scheduler is not None:
+                reminder_scheduler.stop()
         app.stop()
 
     if args.headless:

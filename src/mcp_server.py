@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
@@ -421,12 +422,67 @@ RESOURCE_DEFINITIONS: list[dict[str, str]] = [
     },
 ]
 
+PAPER_TOOL_NAMES = {
+    "list_paper_manuscripts",
+    "list_review_todos",
+    "upsert_review_todo",
+    "delete_review_todo",
+    "export_rebuttal_letter",
+    "trigger_latex_compile",
+}
+
+PATENT_TOOL_NAMES = {
+    "get_patent_overview",
+    "read_patent_document",
+    "save_patent_markdown",
+    "diff_patent_documents",
+    "patent_feedback_manage",
+    "patent_check_numerals",
+    "patent_snapshot_and_export",
+}
+
 
 class McpServer:
     """Protocol handler bridging MCP JSON-RPC requests onto SidecarApp."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
+
+    def _module_enabled(self, mod: str) -> bool:
+        fn = getattr(self.app, "is_module_enabled", None)
+        return bool(fn(mod)) if callable(fn) else True
+
+    def _active_tool_definitions(self) -> list[dict[str, Any]]:
+        paper_on = self._module_enabled("paper")
+        patent_on = self._module_enabled("patent")
+        tools: list[dict[str, Any]] = []
+        for tool in TOOL_DEFINITIONS:
+            name = tool.get("name", "")
+            if name in PAPER_TOOL_NAMES and not paper_on:
+                continue
+            if name in PATENT_TOOL_NAMES and not patent_on:
+                continue
+            if name == "open_project":
+                allowed = [k for k, on in (("paper", paper_on), ("patent", patent_on)) if on]
+                cloned = copy.deepcopy(tool)
+                cloned["inputSchema"]["properties"]["kind"]["enum"] = allowed
+                tools.append(cloned)
+            else:
+                tools.append(tool)
+        return tools
+
+    def _active_resource_definitions(self) -> list[dict[str, Any]]:
+        paper_on = self._module_enabled("paper")
+        patent_on = self._module_enabled("patent")
+        res: list[dict[str, Any]] = []
+        for item in RESOURCE_DEFINITIONS:
+            uri = item.get("uri", "")
+            if uri.startswith("sidecar://paper/") and not paper_on:
+                continue
+            if uri.startswith("sidecar://patent/") and not patent_on:
+                continue
+            res.append(item)
+        return res
 
     def handle_jsonrpc(self, raw_payload: Any) -> tuple[Any | None, int]:
         """Process a parsed JSON-RPC object or batch; returns (response_obj_or_None, http_status)."""
@@ -479,7 +535,7 @@ class McpServer:
                 return _jsonrpc_ok(req_id, {})
 
             if method == "tools/list":
-                return _jsonrpc_ok(req_id, {"tools": TOOL_DEFINITIONS})
+                return _jsonrpc_ok(req_id, {"tools": self._active_tool_definitions()})
 
             if method == "tools/call":
                 name = str(params.get("name", "")).strip()
@@ -491,7 +547,7 @@ class McpServer:
                 return _jsonrpc_ok(req_id, self._dispatch_tool(name, args))
 
             if method == "resources/list":
-                return _jsonrpc_ok(req_id, {"resources": RESOURCE_DEFINITIONS})
+                return _jsonrpc_ok(req_id, {"resources": self._active_resource_definitions()})
 
             if method == "resources/read":
                 uri = str(params.get("uri", "")).strip()
@@ -510,8 +566,12 @@ class McpServer:
         if uri == "sidecar://status":
             data = self._tool_get_sidecar_status({})
         elif uri == "sidecar://paper/todos":
+            if not self._module_enabled("paper"):
+                raise ValueError("论文返修管理模块当前未启用或未安装")
             data = self._tool_list_review_todos({})
         elif uri == "sidecar://patent/overview":
+            if not self._module_enabled("patent"):
+                raise ValueError("专利管理模块当前未启用或未安装")
             data = self._tool_get_patent_overview({})
         else:
             raise ValueError(f"Unknown resource URI: {uri}")
@@ -526,6 +586,10 @@ class McpServer:
         }
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict:
+        if name in PAPER_TOOL_NAMES and not self._module_enabled("paper"):
+            return _tool_err("论文返修管理模块当前未启用或未安装")
+        if name in PATENT_TOOL_NAMES and not self._module_enabled("patent"):
+            return _tool_err("专利管理模块当前未启用或未安装")
         handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "get_sidecar_status": self._tool_get_sidecar_status,
             "list_projects": self._tool_list_projects,
@@ -559,11 +623,16 @@ class McpServer:
         return name, self.app._manuscript_dir(name)
 
     def _tool_get_sidecar_status(self, _args: dict[str, Any]) -> dict:
-        ws = self.app.get_workspace_payload()
-        pat = self.app.get_patent_state_payload()
+        paper_on = self._module_enabled("paper")
+        patent_on = self._module_enabled("patent")
+        ws = self.app.get_workspace_payload() if paper_on else {}
+        pat = self.app.get_patent_state_payload() if patent_on else {}
         base_url = f"http://127.0.0.1:{self.app.port}" if self.app.port else ""
+        features_fn = getattr(self.app, "get_features_payload", None)
+        features = features_fn() if callable(features_fn) else {"installed": {"paper": True, "patent": True}, "prefs": {"paper": True, "patent": True}, "enabled": {"paper": True, "patent": True}}
         return {
             "active_workbench": self.app.config.active_workbench,
+            "features": features,
             "http_url": base_url,
             "mcp_url": f"{base_url}/mcp" if base_url else "",
             "paper": {
@@ -580,13 +649,16 @@ class McpServer:
                 "document_count": len(pat.get("documents") or []),
                 "figure_count": len(pat.get("figures") or []),
             },
-            "alerts": collect_all_patent_alerts(self.app.config),
+            "alerts": collect_all_patent_alerts(self.app.config) if patent_on else [],
         }
 
     def _tool_list_projects(self, _args: dict[str, Any]) -> dict:
+        features_fn = getattr(self.app, "get_features_payload", None)
+        features = features_fn() if callable(features_fn) else None
         return {
-            "paper_workspaces": self.app.config.workspace_history,
-            "patent_projects": self.app.config.patent_history,
+            "paper_workspaces": self.app.config.workspace_history if self._module_enabled("paper") else [],
+            "patent_projects": self.app.config.patent_history if self._module_enabled("patent") else [],
+            **({"features": features} if features is not None else {}),
         }
 
     def _tool_open_project(self, args: dict[str, Any]) -> dict:
@@ -594,6 +666,8 @@ class McpServer:
         path_str = str(args.get("path", "")).strip()
         custom_name = str(args.get("name", "")).strip()
         if kind == "paper":
+            if not self._module_enabled("paper"):
+                raise ValueError("论文返修管理模块当前未启用或未安装")
             if path_str.lower() == "demo":
                 path_str = str(ensure_demo_workspace())
             ws = self.app.open_workspace(path_str, custom_name=custom_name)
@@ -604,6 +678,8 @@ class McpServer:
                 "manuscripts": [m["name"] for m in ws.get("manuscripts", [])],
             }
         if kind == "patent":
+            if not self._module_enabled("patent"):
+                raise ValueError("专利管理模块当前未启用或未安装")
             if path_str.lower() == "demo":
                 path_str = str(ensure_demo_patent(self.app.patent_mgr))
             patent_type = str(args.get("patent_type", "invention")).strip() or "invention"

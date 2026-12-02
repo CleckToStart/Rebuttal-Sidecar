@@ -231,6 +231,12 @@ function sidecarApp() {
 
     // Patent Management Workbench State
     activeWorkbench: "paper",
+    features: {
+      installed: { paper: true, patent: true },
+      prefs: { paper: true, patent: true },
+      enabled: { paper: true, patent: true },
+      installed_via: "default",
+    },
     patentAlerts: [],
     patent: {
       patent_dir: "",
@@ -358,12 +364,18 @@ function sidecarApp() {
         this._handlePageVisibilityOrMinimize(document.hidden);
       });
       await this.loadSettings();
-      if (this.activeWorkbench === "patent") {
+      if (this.activeWorkbench === "patent" && this.isPatentEnabled()) {
         await this.loadPatentState();
-        Promise.allSettled([this.loadWorkspace(), this.loadMcpInfo(), this.initTerminalMeta()]);
+        const tasks = [this.loadMcpInfo(), this.initTerminalMeta()];
+        if (this.isPaperEnabled()) tasks.unshift(this.loadWorkspace());
+        Promise.allSettled(tasks);
       } else {
-        await this.loadWorkspace();
-        Promise.allSettled([this.loadPatentState(), this.loadMcpInfo(), this.initTerminalMeta()]);
+        const tasks = [this.loadMcpInfo(), this.initTerminalMeta()];
+        if (this.isPaperEnabled()) {
+          await this.loadWorkspace();
+        }
+        if (this.isPatentEnabled()) tasks.unshift(this.loadPatentState());
+        Promise.allSettled(tasks);
       }
       await this.syncDesktopShellState();
       this.connectSSE();
@@ -619,6 +631,12 @@ function sidecarApp() {
         }
         if (data.close_action) {
           this.closeAction = data.close_action;
+        }
+        if (data.features) {
+          this.features = data.features;
+        }
+        if (data.active_workbench) {
+          this.activeWorkbench = data.active_workbench;
         }
       });
       es.addEventListener("TEX_INSTALL_STATUS", (e) => {
@@ -1157,8 +1175,56 @@ function sidecarApp() {
       this.settings = data.compiler;
       this.isDesktopShell = Boolean(data.desktop_shell);
       this.closeAction = data.close_action || "ask";
+      if (data.features) this.features = data.features;
       if (data.active_workbench) this.activeWorkbench = data.active_workbench;
       if (Array.isArray(data.patent_alerts)) this.patentAlerts = data.patent_alerts;
+    },
+
+    isPaperEnabled() {
+      return Boolean(this.features?.enabled?.paper);
+    },
+
+    isPatentEnabled() {
+      return Boolean(this.features?.enabled?.patent);
+    },
+
+    hasBothWorkbenches() {
+      return this.isPaperEnabled() && this.isPatentEnabled();
+    },
+
+    canDisableModule(mod) {
+      if (!this.features?.installed?.[mod]) return false;
+      const other = mod === "paper" ? "patent" : "paper";
+      return Boolean(this.features?.enabled?.[other]);
+    },
+
+    async toggleModulePref(mod, nextVal) {
+      try {
+        const res = await apiJson("/api/settings/modules", {
+          method: "PUT",
+          body: JSON.stringify({ [mod]: Boolean(nextVal) }),
+        });
+        if (res.features) this.features = res.features;
+        const nextWb = res.active_workbench || this.activeWorkbench;
+        const switched = nextWb !== this.activeWorkbench;
+        this.activeWorkbench = nextWb;
+        if (switched) {
+          this.showCompilerModal = false;
+          this.showPatentSettingsModal = false;
+          if (nextWb === "patent") {
+            await this.loadPatentState();
+          } else {
+            await this.loadWorkspace();
+          }
+        } else if (nextVal) {
+          if (mod === "paper") await this.loadWorkspace();
+          if (mod === "patent") await this.loadPatentState();
+        }
+        const label = mod === "paper" ? "论文返修工作台" : "专利管理工作台";
+        this.showToast(`${label}已${nextVal ? "启用" : "隐藏"}`);
+      } catch (err) {
+        this.showToast(err.message);
+      }
     },
 
     async toggleAutoCompile(enabled) {
@@ -1898,6 +1964,14 @@ function sidecarApp() {
     // ---------------- Patent Management Workbench Methods ----------------
 
     async switchWorkbench(wb) {
+      if (wb === "paper" && !this.isPaperEnabled()) {
+        this.showToast("论文返修工作台当前未启用或未安装");
+        return;
+      }
+      if (wb === "patent" && !this.isPatentEnabled()) {
+        this.showToast("专利管理工作台当前未启用或未安装");
+        return;
+      }
       if (this.activeWorkbench === wb) return;
       this.globalLoadingText = wb === "patent" ? "正在切换至专利管理..." : "正在切换至论文返修...";
       this.globalLoading = true;
@@ -1924,6 +1998,7 @@ function sidecarApp() {
     },
 
     async jumpToPatentAlert(alert) {
+      if (!this.isPatentEnabled()) return;
       this.activeWorkbench = "patent";
       await apiJson("/api/workbench", { method: "PUT", body: JSON.stringify({ workbench: "patent" }) });
       if (alert?.patent_path && !this.isCurrentPatent(alert.patent_path)) {

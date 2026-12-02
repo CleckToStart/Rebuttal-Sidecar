@@ -81,7 +81,7 @@ Rebuttal Sidecar 实现并暴露了 **Agent-Agnostic（不绑定特定 CLI 客�
 
 前往 [GitHub Releases](https://github.com/CleckToStart/Rebuttal-Sidecar/releases) 下载最新安装包：
 
-- `RebuttalSidecar-Setup-1.1.0.exe`（基于 Nuitka `--standalone` + Inno Setup 打包，启动迅速，内置右键菜单「用 Rebuttal Sidecar 打开」与桌面图标选项，卸载自动清理注册信息）。
+- `RebuttalSidecar-Setup-1.1.0.exe`（基于 Nuitka `--standalone` + Inno Setup 打包，支持单安装包按需勾选 **完整版 / 仅论文返修 / 仅专利管理**；日后可随时重跑安装包无损增删模块，多模块下也可在应用设置中随时开关，内置右键菜单「用 Rebuttal Sidecar 打开」与桌面图标选项）。
 
 安装后可直接点击侧边栏底部的 **「加载示例返修工程」** 或 **「加载示例专利工程」**，零配置体验全套功能。
 
@@ -229,6 +229,7 @@ flowchart LR
 | `--connect-url <URL>` | 配合 `--mcp` 使用，显式指定目标 HTTP `/mcp` 端点 |
 | `--check-reminders` | 执行一次多专利到期检查并触发桌面/邮件通知后退出（供 Windows 计划任务调用） |
 | `--allow-multi` | 跳过单实例互斥检查，允许同时打开多个桌面窗口 |
+| `--modules <list>` | 覆盖启用模块（如 `paper`、`patent` 或 `paper,patent`，调试与按需隔离可用） |
 
 ### 目录结构
 

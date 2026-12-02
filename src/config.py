@@ -4,13 +4,68 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
 VALID_ENGINES = ("auto", "xelatex", "pdflatex", "lualatex")
 VALID_RECIPES = ("auto", "latexmk", "engine_bibtex", "engine_biber", "engine_only")
+VALID_MODULES = ("paper", "patent")
+DEFAULT_MODULE_PREFS = {"paper": True, "patent": True}
 MAX_HISTORY = 25
+
+
+def default_features_path() -> Path:
+    """Locate the installer-written features.json next to the executable or repo root."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "features.json"
+    return Path(__file__).resolve().parent.parent / "features.json"
+
+
+def _normalize_module_prefs(raw: dict | None) -> dict:
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_MODULE_PREFS)
+    prefs = {
+        "paper": bool(raw.get("paper", True)),
+        "patent": bool(raw.get("patent", True)),
+    }
+    if not prefs["paper"] and not prefs["patent"]:
+        return dict(DEFAULT_MODULE_PREFS)
+    return prefs
+
+
+def load_installed_features(features_path: Path | None = None, cli_modules: str = "") -> dict:
+    """Resolve installed/allowed feature modules from CLI override or installer features.json."""
+    cli = str(cli_modules or "").strip().lower()
+    if cli:
+        tokens = [t.strip() for t in cli.split(",") if t.strip() in VALID_MODULES]
+        if tokens:
+            return {
+                "paper": "paper" in tokens,
+                "patent": "patent" in tokens,
+                "installed_via": "cli",
+            }
+
+    path = features_path or default_features_path()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = None
+        if isinstance(raw, dict):
+            paper = bool(raw.get("paper", True))
+            patent = bool(raw.get("patent", True))
+            if not paper and not patent:
+                paper = True
+                patent = True
+            return {
+                "paper": paper,
+                "patent": patent,
+                "installed_via": str(raw.get("installed_via") or "installer"),
+            }
+
+    return {"paper": True, "patent": True, "installed_via": "default"}
 
 
 def _utc_now_iso() -> str:
@@ -208,14 +263,21 @@ def _normalize_terminal(raw: dict | None) -> dict:
 class AppConfig:
     """Manages persistent user settings and recent workspaces."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        features_path: Path | None = None,
+        cli_modules: str = "",
+    ) -> None:
         self.path = path or default_config_path()
+        self.installed_features = load_installed_features(features_path=features_path, cli_modules=cli_modules)
         self.data = self._load()
 
     def _load(self) -> dict:
         default = {
             "active_workbench": "paper",
             "close_action": "ask",
+            "modules": dict(DEFAULT_MODULE_PREFS),
             "last_workspace": "",
             "recent_workspaces": [],
             "workspace_history": [],
@@ -262,6 +324,7 @@ class AppConfig:
         return {
             "active_workbench": wb if wb in ("paper", "patent") else "paper",
             "close_action": ca if ca in VALID_CLOSE_ACTIONS else "ask",
+            "modules": _normalize_module_prefs(raw.get("modules")),
             "last_workspace": str(raw.get("last_workspace", "")),
             "recent_workspaces": [item["path"] for item in history][:10],
             "workspace_history": history,
@@ -385,11 +448,74 @@ class AppConfig:
         return self.compiler
 
     @property
+    def module_prefs(self) -> dict:
+        return dict(self.data.get("modules") or DEFAULT_MODULE_PREFS)
+
+    @property
+    def effective_modules(self) -> dict:
+        inst = {
+            "paper": bool(self.installed_features.get("paper", True)),
+            "patent": bool(self.installed_features.get("patent", True)),
+        }
+        prefs = self.module_prefs
+        eff = {
+            "paper": inst["paper"] and bool(prefs.get("paper", True)),
+            "patent": inst["patent"] and bool(prefs.get("patent", True)),
+        }
+        if not eff["paper"] and not eff["patent"]:
+            return inst
+        return eff
+
+    def is_module_installed(self, name: str) -> bool:
+        return name in VALID_MODULES and bool(self.installed_features.get(name, True))
+
+    def is_module_enabled(self, name: str) -> bool:
+        return name in VALID_MODULES and bool(self.effective_modules.get(name, False))
+
+    def get_features_payload(self) -> dict:
+        return {
+            "installed": {
+                "paper": bool(self.installed_features.get("paper", True)),
+                "patent": bool(self.installed_features.get("patent", True)),
+            },
+            "prefs": self.module_prefs,
+            "enabled": self.effective_modules,
+            "installed_via": str(self.installed_features.get("installed_via") or "default"),
+        }
+
+    def set_module_prefs(self, patch: dict) -> dict:
+        current = self.module_prefs
+        updated = {
+            "paper": bool(patch["paper"]) if "paper" in patch else current["paper"],
+            "patent": bool(patch["patent"]) if "patent" in patch else current["patent"],
+        }
+        for mod in VALID_MODULES:
+            if mod in patch and updated[mod] and not self.is_module_installed(mod):
+                raise ValueError("该模块未在安装包中勾选安装，请重新运行安装包勾选对应组件。")
+        eff = {
+            "paper": self.is_module_installed("paper") and updated["paper"],
+            "patent": self.is_module_installed("patent") and updated["patent"],
+        }
+        if not eff["paper"] and not eff["patent"]:
+            raise ValueError("至少需要保持一个功能模块处于启用状态。")
+        self.data["modules"] = updated
+        if not eff.get(self.data.get("active_workbench", "paper"), False):
+            self.data["active_workbench"] = "paper" if eff["paper"] else "patent"
+        self.save()
+        return self.get_features_payload()
+
+    @property
     def active_workbench(self) -> str:
-        return self.data["active_workbench"]
+        wb = self.data.get("active_workbench", "paper")
+        eff = self.effective_modules
+        if wb in VALID_MODULES and eff.get(wb):
+            return wb
+        return "paper" if eff.get("paper") else "patent"
 
     def set_active_workbench(self, workbench: str) -> str:
         wb = workbench if workbench in ("paper", "patent") else "paper"
+        if not self.is_module_enabled(wb):
+            raise ValueError("该功能模块当前未启用或未安装。")
         self.data["active_workbench"] = wb
         self.save()
         return wb
