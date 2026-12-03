@@ -294,8 +294,18 @@ class WindowBridge:
     def close(self) -> None:
         self._allow_close[0] = True
         win = self._get_win()
-        if win is not None:
+        if win is None:
+            return
+        try:
+            closed_on_sta = self._run_on_form(lambda form: (form.Close(), True)[1])
+            if closed_on_sta:
+                return
+        except Exception:
+            pass
+        try:
             win.destroy()
+        except Exception:
+            pass
 
     def begin_resize(self, edge: str) -> bool:
         if edge not in ("n", "s", "e", "w", "nw", "ne", "sw", "se"):
@@ -668,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
     app.focus_window_fn = _focus_desktop_window
     allow_close_flag = [False]
     bridge = WindowBridge(lambda: window_holder[0] if window_holder else None, allow_close_flag)
+    app.request_exit_fn = bridge.close
     window = webview.create_window(
         "Rebuttal Sidecar",
         url,

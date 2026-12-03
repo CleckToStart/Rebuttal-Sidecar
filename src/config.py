@@ -9,6 +9,9 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
+APP_VERSION = "1.1.0"
+GITHUB_REPO = "CleckToStart/Rebuttal-Sidecar"
+
 VALID_ENGINES = ("auto", "xelatex", "pdflatex", "lualatex")
 VALID_RECIPES = ("auto", "latexmk", "engine_bibtex", "engine_biber", "engine_only")
 VALID_MODULES = ("paper", "patent")
@@ -277,6 +280,7 @@ class AppConfig:
         default = {
             "active_workbench": "paper",
             "close_action": "ask",
+            "auto_check_update": True,
             "modules": dict(DEFAULT_MODULE_PREFS),
             "last_workspace": "",
             "recent_workspaces": [],
@@ -324,6 +328,7 @@ class AppConfig:
         return {
             "active_workbench": wb if wb in ("paper", "patent") else "paper",
             "close_action": ca if ca in VALID_CLOSE_ACTIONS else "ask",
+            "auto_check_update": bool(raw.get("auto_check_update", True)),
             "modules": _normalize_module_prefs(raw.get("modules")),
             "last_workspace": str(raw.get("last_workspace", "")),
             "recent_workspaces": [item["path"] for item in history][:10],
@@ -529,6 +534,16 @@ class AppConfig:
         clean = str(action or "ask").strip().lower()
         val = clean if clean in VALID_CLOSE_ACTIONS else "ask"
         self.data["close_action"] = val
+        self.save()
+        return val
+
+    @property
+    def auto_check_update(self) -> bool:
+        return bool(self.data.get("auto_check_update", True))
+
+    def set_auto_check_update(self, enabled: bool) -> bool:
+        val = bool(enabled)
+        self.data["auto_check_update"] = val
         self.save()
         return val
 

@@ -190,6 +190,28 @@ function sidecarApp() {
     _sse: null,
 
     showCompilerModal: false,
+    appVersion: "1.1.0",
+    autoCheckUpdate: true,
+    showUpdateModal: false,
+    updaterStatus: {
+      state: "idle",
+      has_update: false,
+      current_version: "1.1.0",
+      latest_version: "",
+      release_name: "",
+      release_notes: "",
+      release_url: "https://github.com/CleckToStart/Rebuttal-Sidecar/releases",
+      published_at: "",
+      asset_name: "",
+      download_url: "",
+      asset_size: 0,
+      downloaded_bytes: 0,
+      progress_pct: 0,
+      installer_path: "",
+      checked_at: "",
+      message: "",
+      error: "",
+    },
     showWorkspaceModal: false,
     workspaceInputPath: "",
     workspaceCustomName: "",
@@ -423,6 +445,7 @@ function sidecarApp() {
           this.toggleTerminal();
         } else if (e.key === "Escape") {
           if (this.inlineConfirm.open) this.closeInlineConfirm();
+          else if (this.showUpdateModal) this.showUpdateModal = false;
           else if (this.showCloseConfirmModal) this.showCloseConfirmModal = false;
           else if (this.confirmModal.open) this.confirmModal.open = false;
         }
@@ -448,6 +471,11 @@ function sidecarApp() {
       setTimeout(() => {
         this.globalLoading = false;
       }, waitMs);
+      setTimeout(() => {
+        if (this.autoCheckUpdate) {
+          this.checkForUpdates(true);
+        }
+      }, 2500);
     },
 
     updateToolbarScrollState() {
@@ -661,6 +689,16 @@ function sidecarApp() {
         }
         if (data.active_workbench) {
           this.activeWorkbench = data.active_workbench;
+        }
+        if (typeof data.auto_check_update === "boolean") {
+          this.autoCheckUpdate = data.auto_check_update;
+        }
+      });
+      es.addEventListener("UPDATE_STATUS", (e) => {
+        const st = JSON.parse(e.data);
+        this.updaterStatus = { ...this.updaterStatus, ...st };
+        if (st.state === "error" && this.showUpdateModal && st.error) {
+          this.showToast(st.error);
         }
       });
       es.addEventListener("TEX_INSTALL_STATUS", (e) => {
@@ -1213,9 +1251,12 @@ function sidecarApp() {
 
     async loadSettings() {
       const data = await apiJson("/api/settings");
+      this.appVersion = data.app_version || "1.1.0";
       this.settings = data.compiler;
       this.isDesktopShell = Boolean(data.desktop_shell);
       this.closeAction = data.close_action || "ask";
+      this.autoCheckUpdate = data.auto_check_update !== false;
+      if (data.updater) this.updaterStatus = { ...this.updaterStatus, ...data.updater };
       if (data.features) this.features = data.features;
       if (data.active_workbench) this.activeWorkbench = data.active_workbench;
       if (Array.isArray(data.patent_alerts)) this.patentAlerts = data.patent_alerts;
@@ -1266,6 +1307,80 @@ function sidecarApp() {
       } catch (err) {
         this.showToast(err.message);
       }
+    },
+
+    openUpdateModal() {
+      this.showUpdateModal = true;
+    },
+
+    async checkForUpdates(silent = false) {
+      if (!silent) {
+        this.updaterStatus = { ...this.updaterStatus, state: "checking", error: "", message: "正在检查新版本..." };
+      }
+      try {
+        const res = await apiJson("/api/updater/check", {
+          method: "POST",
+          body: JSON.stringify({ async_run: false }),
+        });
+        this.updaterStatus = { ...this.updaterStatus, ...res };
+        if (!silent) {
+          if (res.has_update) {
+            this.showUpdateModal = true;
+            this.showToast(`发现新版本 v${res.latest_version}`);
+          } else if (res.error) {
+            this.showToast(res.error);
+          } else {
+            this.showToast(`当前已是最新版本 v${this.appVersion}`);
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          this.showToast(`检查更新失败: ${err.message}`);
+        }
+      }
+    },
+
+    async startUpdateDownload() {
+      try {
+        const res = await apiJson("/api/updater/download", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        this.updaterStatus = { ...this.updaterStatus, ...res };
+      } catch (err) {
+        this.showToast(`下载更新失败: ${err.message}`);
+      }
+    },
+
+    async installDownloadedUpdate(silent = true) {
+      try {
+        const res = await apiJson("/api/updater/install", {
+          method: "POST",
+          body: JSON.stringify({ silent: Boolean(silent) }),
+        });
+        this.updaterStatus = { ...this.updaterStatus, ...res };
+        this.showToast("正在启动更新安装程序，软件将自动重启...");
+      } catch (err) {
+        this.showToast(`启动安装程序失败: ${err.message}`);
+      }
+    },
+
+    async toggleAutoCheckUpdate(val) {
+      try {
+        const res = await apiJson("/api/settings/updater", {
+          method: "PUT",
+          body: JSON.stringify({ auto_check_update: Boolean(val) }),
+        });
+        this.autoCheckUpdate = Boolean(res.auto_check_update);
+        this.showToast(this.autoCheckUpdate ? "已开启启动时自动检查更新" : "已关闭启动时自动检查更新");
+      } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    openExternalUrl(url) {
+      if (!url) return;
+      window.open(url, "_blank", "noopener,noreferrer");
     },
 
     async openResearchDocModal(docKey = "master_design") {

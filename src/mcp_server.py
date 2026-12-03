@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from config import APP_VERSION
 from bilingual_manager import load_bilingual_state, save_bilingual_translations
 from demo_workspace import ensure_demo_workspace
 from diff_engine import extract_diff_hunks, get_manuscript_diff_tex_path
@@ -27,7 +28,7 @@ MCP_PROTOCOL_LATEST = "2025-03-26"
 MCP_PROTOCOL_SUPPORTED = ("2025-03-26", "2024-11-05")
 SERVER_INFO = {
     "name": "rebuttal-sidecar",
-    "version": "1.1.0",
+    "version": APP_VERSION,
 }
 
 

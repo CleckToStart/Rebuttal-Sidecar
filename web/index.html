@@ -491,6 +491,16 @@
             </button>
           </template>
 
+          <template x-if="updaterStatus.has_update">
+            <button
+              class="btn btn-mint btn-sm update-pill-btn"
+              @click="openUpdateModal()"
+              :title="'发现新版本 v' + updaterStatus.latest_version + '，点击查看更新并一键覆盖安装'"
+            >
+              <span x-text="updaterStatus.state === 'downloading' ? ('下载更新 ' + (updaterStatus.progress_pct || 0) + '%') : (updaterStatus.state === 'ready' ? '⬆ 安装 v' + updaterStatus.latest_version : '⬆ 新版本 v' + updaterStatus.latest_version)"></span>
+            </button>
+          </template>
+
           <button class="btn btn-soft btn-sm" @click="openMcpModal()" title="查看标准 MCP Server 接入地址、配置模板与工具列表">🔌 MCP</button>
           <button
             class="btn btn-sm"
@@ -2243,6 +2253,36 @@
 
             <div class="toolchain-box">
               <div class="toolchain-header">
+                <span>软件版本与自动更新</span>
+                <span class="badge badge-info" x-text="'当前版本 v' + appVersion"></span>
+              </div>
+              <div class="update-settings-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" :checked="autoCheckUpdate" @change="toggleAutoCheckUpdate($event.target.checked)" />
+                  <span>启动时自动检查 GitHub Releases 新版本</span>
+                </label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <button
+                    type="button"
+                    class="btn btn-mint btn-sm"
+                    x-show="updaterStatus.has_update"
+                    @click="openUpdateModal()"
+                    x-text="'升级到 v' + updaterStatus.latest_version"
+                  ></button>
+                  <button
+                    type="button"
+                    class="btn btn-soft btn-sm"
+                    :disabled="updaterStatus.state === 'checking'"
+                    @click="checkForUpdates(false)"
+                    x-text="updaterStatus.state === 'checking' ? '检查中...' : '检查更新'"
+                  ></button>
+                </div>
+              </div>
+              <div class="hint-text" style="margin-top:6px;" x-show="updaterStatus.message" x-text="updaterStatus.message"></div>
+            </div>
+
+            <div class="toolchain-box">
+              <div class="toolchain-header">
                 <span>工具链状态探测</span>
                 <button class="btn btn-sm btn-soft" @click="probeToolchain()">重新检测</button>
               </div>
@@ -2993,6 +3033,36 @@
             </div>
           </div>
         </div>
+
+        <div class="toolchain-box" style="margin-top:12px;">
+          <div class="toolchain-header">
+            <span>软件版本与自动更新</span>
+            <span class="badge badge-info" x-text="'当前版本 v' + appVersion"></span>
+          </div>
+          <div class="update-settings-row">
+            <label class="checkbox-label">
+              <input type="checkbox" :checked="autoCheckUpdate" @change="toggleAutoCheckUpdate($event.target.checked)" />
+              <span>启动时自动检查 GitHub Releases 新版本</span>
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button
+                type="button"
+                class="btn btn-mint btn-sm"
+                x-show="updaterStatus.has_update"
+                @click="openUpdateModal()"
+                x-text="'升级到 v' + updaterStatus.latest_version"
+              ></button>
+              <button
+                type="button"
+                class="btn btn-soft btn-sm"
+                :disabled="updaterStatus.state === 'checking'"
+                @click="checkForUpdates(false)"
+                x-text="updaterStatus.state === 'checking' ? '检查中...' : '检查更新'"
+              ></button>
+            </div>
+          </div>
+          <div class="hint-text" style="margin-top:6px;" x-show="updaterStatus.message" x-text="updaterStatus.message"></div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-soft" @click="testPatentReminder(false)">测试桌面气泡提醒</button>
@@ -3130,6 +3200,76 @@
         <button type="button" class="btn btn-soft" :disabled="!researchDocCurrent.exists" @click="revealPath(researchDocCurrent.path)">打开文件位置</button>
         <button type="button" class="btn btn-soft" @click="showResearchDocModal = false">关闭</button>
         <button type="button" class="btn btn-indigo" :disabled="researchDocLoading || researchDocSaving" @click="saveResearchDoc()" x-text="researchDocSaving ? '保存中...' : '保存文档'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Software Auto-Update Modal -->
+  <div class="modal-backdrop" x-transition:enter="rs-fade-enter" x-transition:enter-start="rs-fade-start" x-transition:enter-end="rs-fade-end" x-transition:leave="rs-fade-leave" x-transition:leave-start="rs-fade-end" x-transition:leave-end="rs-fade-start" x-show="showUpdateModal" @click.self="showUpdateModal = false">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>软件更新与无损覆盖升级</h3>
+        <button class="link-btn" @click="showUpdateModal = false">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="update-version-row">
+          <div>
+            <span class="hint-text">当前版本</span>
+            <strong x-text="'v' + appVersion"></strong>
+          </div>
+          <span class="update-arrow">→</span>
+          <div>
+            <span class="hint-text">最新版本</span>
+            <strong class="text-mint" x-text="updaterStatus.latest_version ? ('v' + updaterStatus.latest_version) : '未检出'"></strong>
+          </div>
+          <span class="badge" :class="updaterStatus.has_update ? 'badge-ok' : 'badge-info'" style="margin-left:auto;" x-text="updaterStatus.has_update ? '可覆盖升级' : '已是最新'"></span>
+        </div>
+
+        <template x-if="updaterStatus.state === 'downloading'">
+          <div style="margin:12px 0;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;">
+              <span x-text="updaterStatus.message || '正在下载安装包...'"></span>
+              <strong x-text="(updaterStatus.progress_pct || 0) + '%'"></strong>
+            </div>
+            <div class="update-progress-track">
+              <div class="update-progress-fill" :style="'width:' + (updaterStatus.progress_pct || 0) + '%'"></div>
+            </div>
+          </div>
+        </template>
+
+        <template x-if="updaterStatus.error">
+          <div class="hint-text" style="color:#b91c1c;margin:8px 0;" x-text="updaterStatus.error"></div>
+        </template>
+
+        <template x-if="updaterStatus.release_notes">
+          <div>
+            <div style="font-size:12px;font-weight:600;color:var(--ink-soft);margin-bottom:6px;">更新说明</div>
+            <pre class="update-notes-box" x-text="updaterStatus.release_notes"></pre>
+          </div>
+        </template>
+
+        <div class="hint-text" style="margin-top:8px;">
+          覆盖安装会自动保留您全部本地项目历史、审稿意见、TeX 配置与专利提醒，并自动清理或替换旧版程序文件。
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button type="button" class="btn btn-soft" @click="openExternalUrl(updaterStatus.release_url)">查看 Release 页面</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-soft" @click="checkForUpdates(false)" :disabled="updaterStatus.state === 'checking' || updaterStatus.state === 'downloading'">重新检查</button>
+          <template x-if="updaterStatus.has_update && updaterStatus.state !== 'downloading' && updaterStatus.state !== 'ready'">
+            <button type="button" class="btn btn-indigo" :disabled="!updaterStatus.download_url" @click="startUpdateDownload()">一键下载并覆盖更新</button>
+          </template>
+          <template x-if="updaterStatus.state === 'downloading'">
+            <button type="button" class="btn btn-indigo" disabled x-text="'下载中 ' + (updaterStatus.progress_pct || 0) + '%'"></button>
+          </template>
+          <template x-if="updaterStatus.state === 'ready'">
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn btn-soft" @click="installDownloadedUpdate(false)">打开中文安装向导</button>
+              <button type="button" class="btn btn-mint" @click="installDownloadedUpdate(true)">立即退出并覆盖安装</button>
+            </div>
+          </template>
+          <button type="button" class="btn btn-soft" @click="showUpdateModal = false">关闭</button>
+        </div>
       </div>
     </div>
   </div>

@@ -24,7 +24,8 @@ from bottle import Bottle, HTTPResponse, request, response
 from bilingual_manager import export_bilingual_markdown, load_bilingual_state, save_bilingual_translations
 from companion_templates import COMPANION_TEMPLATES, create_companion_file, read_companion_content
 from paper_insights import analyze_paper_insights
-from config import AppConfig
+from config import APP_VERSION, AppConfig
+from updater import UpdateManager
 from demo_workspace import ensure_demo_workspace
 from diff_engine import (
     CompileCoordinator,
@@ -180,6 +181,7 @@ class SidecarApp:
         self.file_dialog_fn: Callable[[], str | None] | None = None
         self.save_dialog_fn: Callable[..., str | None] | None = None
         self.focus_window_fn: Callable[[], None] | None = None
+        self.request_exit_fn: Callable[[], None] | None = None
         self._enable_watchers = bool(enable_watchers)
 
         self._idle_lock = threading.Lock()
@@ -193,6 +195,7 @@ class SidecarApp:
         self.patent_mgr = PatentManager()
         self._diff_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="diff-worker")
         self.coordinator = CompileCoordinator(on_event=self._on_compile_event)
+        self.updater = UpdateManager(on_event=lambda st: self.broker.publish("UPDATE_STATUS", st))
         self.tex_installer = TexInstallerManager(
             on_event=self._on_compile_event,
             on_bin_detected=self._on_tex_bin_detected,
@@ -814,10 +817,13 @@ class SidecarApp:
         def get_settings():
             return _json_response(
                 {
+                    "app_version": APP_VERSION,
                     "compiler": self.config.compiler,
                     "desktop_shell": bool(self.folder_dialog_fn),
                     "active_workbench": self.config.active_workbench,
                     "close_action": self.config.close_action,
+                    "auto_check_update": self.config.auto_check_update,
+                    "updater": self.updater.get_status(),
                     "features": self.get_features_payload(),
                     "patent_alerts": collect_all_patent_alerts(self.config) if self.is_module_enabled("patent") else [],
                 }
@@ -908,6 +914,53 @@ class SidecarApp:
                 payload["close_action"] = self.config.set_close_action(str(body["close_action"]).strip())
             self.broker.publish("SETTINGS_UPDATED", payload)
             return _json_response(payload)
+
+        @app.put("/api/settings/updater")
+        def put_settings_updater():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            enabled = self.config.set_auto_check_update(bool(body.get("auto_check_update", True)))
+            self.broker.publish("SETTINGS_UPDATED", {"auto_check_update": enabled})
+            return _json_response({"auto_check_update": enabled})
+
+        @app.get("/api/updater/status")
+        def get_updater_status():
+            return _json_response(self.updater.get_status())
+
+        @app.post("/api/updater/check")
+        def post_updater_check():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            async_run = bool(body.get("async_run", False))
+            status_payload = self.updater.check_now(async_run=async_run)
+            return _json_response(status_payload)
+
+        @app.post("/api/updater/download")
+        def post_updater_download():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            try:
+                status_payload = self.updater.start_download()
+                return _json_response(status_payload)
+            except ValueError as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.post("/api/updater/install")
+        def post_updater_install():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            silent = bool(body.get("silent", True))
+            try:
+                status_payload = self.updater.install_downloaded(
+                    silent=silent,
+                    on_before_exit=self.request_exit_fn,
+                )
+                return _json_response(status_payload)
+            except (ValueError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
 
         @app.get("/api/settings/compiler/check")
         def get_compiler_check():
