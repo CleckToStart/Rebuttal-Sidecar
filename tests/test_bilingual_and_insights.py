@@ -208,6 +208,7 @@ const { renderAcademicText } = await import(pathToFileURL('./web/academic_render
 
 const sample = [
   'The **adaptive** loss \\cite{smith2025} and Eq. \\eqref{eq:1} satisfy $L_i = \\alpha \\bm{x}_i^2$:',
+  'Tasks ($\\ge$15\\,min), i.i.d.\\ rollouts, +3.0\\,pp vs.\\ 72.2%, using \\DiffSelect{}:',
   '\\begin{equation}',
   '\\mathcal{L} = \\sum_{i=1}^{N} \\frac{\\exp(s_i)}{Z} \\label{eq:1}',
   '\\end{equation}',
@@ -227,6 +228,10 @@ assert.match(html, /<strong>adaptive<\/strong>/);
 assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 assert.doesNotMatch(html, /<script>/);
 assert.match(html, /\$100 to \$200/);
+assert.doesNotMatch(html, /\\ge\$/);
+assert.doesNotMatch(html, /\\DiffSelect\{\}/);
+assert.match(html, /<span class="acad-macro">DiffSelect<\/span>/);
+assert.doesNotMatch(html, /\\,|\\ /);
 console.log('ACADEMIC_RENDER_OK');
 """
     proc = subprocess.run(
@@ -238,3 +243,49 @@ console.log('ACADEMIC_RENDER_OK');
     )
     assert proc.returncode == 0, f"Node test failed:\n{proc.stderr}\n{proc.stdout}"
     assert "ACADEMIC_RENDER_OK" in proc.stdout
+
+
+def test_bilingual_filters_icml_frontmatter_and_expands_custom_macros(tmp_path: Path) -> None:
+    from bilingual_manager import extract_bilingual_segments
+
+    ms = tmp_path / "docs" / "manuscripts" / "ICML_2027"
+    ms.mkdir(parents=True)
+    (ms / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\newcommand{\\DiffSelect}{\\textsc{DiffSelect}}\n"
+        "\\externaldocument{appendix_supp}\n"
+        "\\begin{document}\n"
+        "\\twocolumn[\n"
+        "\\icmltitle{When Not to Trust a Coding Agent's Patch:\\texorpdfstring{\\\\}{ } Execution-Grounded Falsification}\n"
+        "\\icmlsetsymbol{equal}{*}\n"
+        "\\begin{icmlauthorlist}\n"
+        "\\icmlauthor{Anonymous Authors}{anon}\n"
+        "\\end{icmlauthorlist}\n"
+        "\\icmlaffiliation{anon}{Anonymous Institution}\n"
+        "\\icmlcorrespondingauthor{Anonymous Authors}{anonymous@example.com}\n"
+        "\\icmlkeywords{Agents, Verification}\n"
+        "\\vskip 0.3in\n"
+        "]\n"
+        "\\printAffiliationsAndNotice{}\n"
+        "\\begin{abstract}\n"
+        "We audit 267 tasks ($\\ge$15\\,min) and introduce \\DiffSelect{} for verification.\n"
+        "\\end{abstract}\n"
+        "\\section{Introduction}\n"
+        "Because i.i.d.\\ rollouts share blind spots, \\DiffSelect{} improves accuracy.\n"
+        "\\bibliographystyle{icml2027}\n"
+        "\\bibliography{refs}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    entry, segs = extract_bilingual_segments(ms)
+    assert entry == "main.tex"
+    kinds = [s["kind"] for s in segs]
+    assert kinds == ["title", "abstract", "heading", "paragraph"]
+    assert "When Not to Trust a Coding Agent's Patch: Execution-Grounded Falsification" == segs[0]["en_text"]
+    assert "DiffSelect" in segs[1]["en_text"]
+    assert "\\DiffSelect" not in segs[1]["en_text"]
+    assert "$\\ge$15\\,min" in segs[1]["en_text"]
+    joined = "\n".join(s["en_text"] for s in segs)
+    for noise in ("icmlsetsymbol", "icmlauthorlist", "icmlaffiliation", "icmlcorrespondingauthor", "twocolumn", "externaldocument", "printAffiliationsAndNotice", "vskip"):
+        assert noise not in joined

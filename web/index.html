@@ -314,211 +314,304 @@
 
     <!-- Main Column -->
     <div class="main-column">
-      <!-- Top Quick-Access Toolbar -->
+      <!-- Top Two-Tier Grouped Toolbar (Hover to Expand Submenus) -->
       <header class="quick-toolbar">
-        <div class="toolbar-scroll-wrap">
-          <button
-            class="toolbar-scroll-btn toolbar-scroll-left"
-            x-show="toolbarCanScrollLeft"
-            @click="scrollToolbarBy(-220)"
-            title="向左滑动工具栏"
-          >‹</button>
-          <div
-            class="toolbar-scroll-track"
-            x-ref="toolbarTrack"
-            @scroll.passive="updateToolbarScrollState()"
-            @wheel="onToolbarWheel($event)"
-          >
-            <div class="toolbar-cluster">
-          <template x-if="isPatentEnabled() && patentAlerts.length > 0">
-            <button class="alert-pill-btn" @click="jumpToPatentAlert(patentAlerts[0])" :title="patentAlerts[0].patent_name + ' · ' + patentAlerts[0].title">
-              <span>🔔 专利提醒</span>
-              <span class="count-badge" x-text="patentAlerts.length"></span>
-            </button>
-          </template>
-
-          <!-- Paper Controls (Left) -->
-          <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0">
-            <button
-              class="btn btn-sm"
-              :class="todoCollapsed ? 'btn-soft' : 'btn-indigo'"
-              @click="toggleTodoCollapse()"
-              title="展开/收起审稿意见看板"
-            >
-              <span>审稿看板</span>
-              <span class="count-badge" x-text="todosVerifiedCount() + '/' + todos.length"></span>
-            </button>
-          </template>
-
-          <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0 && activeDocTarget.type === 'companion'">
-            <button class="btn btn-soft btn-sm" @click="selectMainManuscript(activeManuscript)">← 返回主稿</button>
-          </template>
-
-          <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0 && activeDocTarget.type === 'main'">
-            <select class="pill-select" x-model="activeManuscript" @change="selectMainManuscript(activeManuscript)" title="切换活跃稿件">
-              <template x-for="m in workspace.manuscripts" :key="m.name">
-                <option :value="m.name" x-text="'稿件: ' + m.name"></option>
-              </template>
-            </select>
-          </template>
-
-          <template x-if="activeWorkbench === 'paper' && activeManuscript && activeDocTarget.type === 'main'">
-            <select class="pill-select" x-model="selectedBaselineKey" @change="onBaselineChanged()" title="选择对比基准">
-              <option value="">仅 Clean 净版</option>
-              <optgroup label="本地归档 (_archive)" x-show="baselines.archive.length > 0">
-                <template x-for="b in baselines.archive" :key="'archive:' + b.ref">
-                  <option :value="'archive:' + b.ref" x-text="b.label"></option>
-                </template>
-              </optgroup>
-              <optgroup :label="baselineGitGroupLabel()" x-show="baselines.git.length > 0">
-                <template x-for="b in baselines.git" :key="'git:' + b.ref + ':' + (b.commit || '')">
-                  <option :value="'git:' + b.ref" x-text="b.label"></option>
-                </template>
-              </optgroup>
-              <template x-if="workspace.git_root">
-                <optgroup label="更多 Git 历史选项">
-                  <option value="__action:toggle_all__" x-text="includeAllGitCommits ? '⇄ 仅显示涉及本稿件的提交' : '⇄ 显示全仓库提交（含非 TeX 提交）'"></option>
-                  <option value="__action:custom_ref__">⌕ 输入指定 Commit / 分支 / Tag...</option>
-                </optgroup>
-              </template>
-            </select>
-          </template>
-
-          <template x-if="activeWorkbench === 'paper' && activeManuscript">
-            <select class="pill-select" x-model="manuscriptEngine" @change="onEngineChanged()" title="LaTeX 编译引擎">
-              <option value="auto">Auto 引擎</option>
-              <option value="xelatex">XeLaTeX</option>
-              <option value="pdflatex">pdfLaTeX</option>
-              <option value="lualatex">LuaLaTeX</option>
-            </select>
-          </template>
-
-          <!-- Patent Controls (Left) -->
-          <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
-            <button
-              class="btn btn-sm"
-              :class="patentFeedbackCollapsed ? 'btn-soft' : 'btn-indigo'"
-              @click="togglePatentFeedbackCollapse()"
-              title="展开/收起代理/审查意见看板"
-            >
-              <span>代理/OA意见</span>
-              <span class="count-badge" x-text="patentResolvedCount() + '/' + (patent.feedback?.items || []).length"></span>
-            </button>
-          </template>
-        </div>
-
-        <template x-if="activeWorkbench === 'paper' && activeManuscript && activeDocTarget.type === 'main'">
-          <div class="segmented-capsule">
-            <button class="seg-btn" :class="{ active: viewMode === 'diff' }" @click="switchViewMode('diff')">Diff 对比</button>
-            <button class="seg-btn" :class="{ active: viewMode === 'clean' }" @click="switchViewMode('clean')">Clean 净版</button>
-            <button class="seg-btn" :class="{ active: viewMode === 'split' }" @click="switchViewMode('split')">双栏对照</button>
-            <button class="seg-btn" :class="{ active: viewMode === 'bilingual' }" @click="switchViewMode('bilingual')">中英对照</button>
-            <button class="seg-btn" :class="{ active: viewMode === 'insights' }" @click="switchViewMode('insights')">透视洞察</button>
-          </div>
-        </template>
-
-        <template x-if="activeWorkbench === 'paper' && activeManuscript && activeDocTarget.type === 'companion'">
-          <div class="segmented-capsule">
-            <template x-if="activeDocTarget.compilable">
-              <button class="seg-btn" :class="{ active: companionViewMode === 'pdf' }" @click="switchCompanionViewMode('pdf')">PDF 预览</button>
+        <div class="tb-bar">
+          <!-- Left Zone: Board Toggle & Grouped Manuscript/Baseline/Engine -->
+          <div class="tb-zone tb-zone-left">
+            <template x-if="isPatentEnabled() && patentAlerts.length > 0">
+              <button class="alert-pill-btn" @click="jumpToPatentAlert(patentAlerts[0])" :title="patentAlerts[0].patent_name + ' · ' + patentAlerts[0].title">
+                <span>🔔 专利提醒</span>
+                <span class="count-badge" x-text="patentAlerts.length"></span>
+              </button>
             </template>
-            <button class="seg-btn" :class="{ active: companionViewMode === 'source' }" @click="switchCompanionViewMode('source')">源码 / 字数检查</button>
+
+            <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0">
+              <button
+                class="btn btn-sm"
+                :class="todoCollapsed ? 'btn-soft' : 'btn-indigo'"
+                @click="toggleTodoCollapse()"
+                title="展开/收起审稿意见看板"
+              >
+                <span>审稿看板</span>
+                <span class="count-badge" x-text="todosVerifiedCount() + '/' + todos.length"></span>
+              </button>
+            </template>
+
+            <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0 && activeDocTarget.type === 'companion'">
+              <button class="btn btn-soft btn-sm" @click="selectMainManuscript(activeManuscript)">← 返回主稿</button>
+            </template>
+
+            <!-- Level-1 Hover Group: 稿件与基准 -->
+            <template x-if="activeWorkbench === 'paper' && workspace.manuscripts.length > 0 && activeDocTarget.type === 'main'">
+              <div
+                class="tb-menu no-drag"
+                :class="{ 'is-open': openToolbarMenu === 'context' }"
+                @mouseenter="openToolbarMenu = 'context'"
+                @mouseleave="if (openToolbarMenu === 'context') openToolbarMenu = ''"
+              >
+                <button
+                  type="button"
+                  class="tb-menu-trigger"
+                  @click.stop="openToolbarMenu = (openToolbarMenu === 'context' ? '' : 'context')"
+                  :title="'当前稿件: ' + activeManuscript + '（悬浮展开稿件、基准与编译引擎设置）'"
+                >
+                  <span class="tb-trigger-label" x-text="activeManuscript || '稿件与基准'"></span>
+                  <span class="tb-caret">▾</span>
+                </button>
+                <div class="tb-submenu tb-submenu-wide" @click.stop>
+                  <div class="tb-submenu-section">
+                    <div class="tb-submenu-label">活跃论文稿件</div>
+                    <select class="tb-submenu-select" x-model="activeManuscript" @change="selectMainManuscript(activeManuscript); openToolbarMenu = ''">
+                      <template x-for="m in workspace.manuscripts" :key="m.name">
+                        <option :value="m.name" x-text="m.name"></option>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="tb-submenu-section" x-show="activeManuscript">
+                    <div class="tb-submenu-label">Diff 对比基准</div>
+                    <select class="tb-submenu-select" x-model="selectedBaselineKey" @change="onBaselineChanged(); openToolbarMenu = ''">
+                      <option value="">仅 Clean 净版</option>
+                      <optgroup label="本地归档 (_archive)" x-show="baselines.archive.length > 0">
+                        <template x-for="b in baselines.archive" :key="'archive:' + b.ref">
+                          <option :value="'archive:' + b.ref" x-text="b.label"></option>
+                        </template>
+                      </optgroup>
+                      <optgroup :label="baselineGitGroupLabel()" x-show="baselines.git.length > 0">
+                        <template x-for="b in baselines.git" :key="'git:' + b.ref + ':' + (b.commit || '')">
+                          <option :value="'git:' + b.ref" x-text="b.label"></option>
+                        </template>
+                      </optgroup>
+                      <template x-if="workspace.git_root">
+                        <optgroup label="更多 Git 历史选项">
+                          <option value="__action:toggle_all__" x-text="includeAllGitCommits ? '⇄ 仅显示涉及本稿件的提交' : '⇄ 显示全仓库提交（含非 TeX 提交）'"></option>
+                          <option value="__action:custom_ref__">⌕ 输入指定 Commit / 分支 / Tag...</option>
+                        </optgroup>
+                      </template>
+                    </select>
+                  </div>
+                  <div class="tb-submenu-section" x-show="activeManuscript">
+                    <div class="tb-submenu-label">LaTeX 编译引擎</div>
+                    <select class="tb-submenu-select" x-model="manuscriptEngine" @change="onEngineChanged(); openToolbarMenu = ''">
+                      <option value="auto">Auto (自动探测)</option>
+                      <option value="xelatex">XeLaTeX</option>
+                      <option value="pdflatex">pdfLaTeX</option>
+                      <option value="lualatex">LuaLaTeX</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <template x-if="activeWorkbench === 'paper' && activeDocTarget.type === 'companion' && activeManuscript">
+              <div
+                class="tb-menu no-drag"
+                :class="{ 'is-open': openToolbarMenu === 'engine' }"
+                @mouseenter="openToolbarMenu = 'engine'"
+                @mouseleave="if (openToolbarMenu === 'engine') openToolbarMenu = ''"
+              >
+                <button type="button" class="tb-menu-trigger" @click.stop="openToolbarMenu = (openToolbarMenu === 'engine' ? '' : 'engine')">
+                  <span x-text="'引擎: ' + (manuscriptEngine === 'auto' ? 'Auto' : manuscriptEngine)"></span>
+                  <span class="tb-caret">▾</span>
+                </button>
+                <div class="tb-submenu" @click.stop>
+                  <div class="tb-submenu-section">
+                    <div class="tb-submenu-label">编译引擎</div>
+                    <select class="tb-submenu-select" x-model="manuscriptEngine" @change="onEngineChanged(); openToolbarMenu = ''">
+                      <option value="auto">Auto</option>
+                      <option value="xelatex">XeLaTeX</option>
+                      <option value="pdflatex">pdfLaTeX</option>
+                      <option value="lualatex">LuaLaTeX</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- Patent Controls (Left) -->
+            <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
+              <button
+                class="btn btn-sm"
+                :class="patentFeedbackCollapsed ? 'btn-soft' : 'btn-indigo'"
+                @click="togglePatentFeedbackCollapse()"
+                title="展开/收起代理/审查意见看板"
+              >
+                <span>代理/OA意见</span>
+                <span class="count-badge" x-text="patentResolvedCount() + '/' + (patent.feedback?.items || []).length"></span>
+              </button>
+            </template>
           </div>
-        </template>
 
-        <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
-          <div class="segmented-capsule">
-            <button class="seg-btn" :class="{ active: patentMainTab === 'doc' }" @click="patentMainTab = 'doc'">文档预览</button>
-            <button class="seg-btn" :class="{ active: patentMainTab === 'diff' }" @click="openPatentDiffTab()">版本 Diff</button>
-            <button class="seg-btn" :class="{ active: patentMainTab === 'figures' }" @click="patentMainTab = 'figures'">附图与表格</button>
-            <button class="seg-btn" :class="{ active: patentMainTab === 'timeline' }" @click="patentMainTab = 'timeline'">时间轴与年费</button>
+          <!-- Center Zone: Primary View Switcher -->
+          <div class="tb-zone tb-zone-center">
+            <template x-if="activeWorkbench === 'paper' && activeManuscript && activeDocTarget.type === 'main'">
+              <div class="segmented-capsule">
+                <button class="seg-btn" :class="{ active: viewMode === 'diff' }" @click="switchViewMode('diff')" title="带修改痕迹 Diff PDF">Diff</button>
+                <button class="seg-btn" :class="{ active: viewMode === 'clean' }" @click="switchViewMode('clean')" title="纯净版 Clean PDF">Clean</button>
+                <button class="seg-btn" :class="{ active: viewMode === 'split' }" @click="switchViewMode('split')" title="Clean + Diff 双栏同步对照">双栏</button>
+                <button class="seg-btn" :class="{ active: viewMode === 'bilingual' }" @click="switchViewMode('bilingual')" title="中英逐段对照与标准中文稿">中英</button>
+                <button class="seg-btn" :class="{ active: viewMode === 'insights' }" @click="switchViewMode('insights')" title="论文全生命周期透视洞察">透视</button>
+              </div>
+            </template>
+
+            <template x-if="activeWorkbench === 'paper' && activeManuscript && activeDocTarget.type === 'companion'">
+              <div class="segmented-capsule">
+                <template x-if="activeDocTarget.compilable">
+                  <button class="seg-btn" :class="{ active: companionViewMode === 'pdf' }" @click="switchCompanionViewMode('pdf')">PDF 预览</button>
+                </template>
+                <button class="seg-btn" :class="{ active: companionViewMode === 'source' }" @click="switchCompanionViewMode('source')">源码 / 字数检查</button>
+              </div>
+            </template>
+
+            <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
+              <div class="segmented-capsule">
+                <button class="seg-btn" :class="{ active: patentMainTab === 'doc' }" @click="patentMainTab = 'doc'">文档预览</button>
+                <button class="seg-btn" :class="{ active: patentMainTab === 'diff' }" @click="openPatentDiffTab()">版本 Diff</button>
+                <button class="seg-btn" :class="{ active: patentMainTab === 'figures' }" @click="patentMainTab = 'figures'">附图表格</button>
+                <button class="seg-btn" :class="{ active: patentMainTab === 'timeline' }" @click="patentMainTab = 'timeline'">年费周期</button>
+              </div>
+            </template>
           </div>
-        </template>
 
-        <div class="toolbar-cluster">
-          <!-- Paper Controls (Right) -->
-          <template x-if="activeWorkbench === 'paper' && activeManuscript">
-            <button class="btn btn-soft btn-sm" @click="openTodoModal()">+ 录入意见</button>
-          </template>
-          <template x-if="activeWorkbench === 'paper' && activeManuscript">
-            <button class="btn btn-soft btn-sm" @click="openExportModal()">导出回复信</button>
-          </template>
-          <template x-if="activeWorkbench === 'paper' && activeManuscript">
-            <button class="btn btn-soft btn-sm" @click="openPaperExportModal()" title="导出带修改痕迹 PDF / TeX、Clean PDF 或打包全套返修材料">导出稿件</button>
-          </template>
+          <!-- Right Zone: Grouped Hover Menus + Pinned Terminal/Settings -->
+          <div class="tb-zone tb-zone-right">
+            <!-- Paper Group: 返修与导出 -->
+            <template x-if="activeWorkbench === 'paper' && activeManuscript">
+              <div
+                class="tb-menu no-drag"
+                :class="{ 'is-open': openToolbarMenu === 'rebuttal' }"
+                @mouseenter="openToolbarMenu = 'rebuttal'"
+                @mouseleave="if (openToolbarMenu === 'rebuttal') openToolbarMenu = ''"
+              >
+                <button type="button" class="tb-menu-trigger" @click.stop="openToolbarMenu = (openToolbarMenu === 'rebuttal' ? '' : 'rebuttal')" title="审稿意见录入与回复信/带痕稿件导出">
+                  <span>返修导出</span>
+                  <span class="tb-caret">▾</span>
+                </button>
+                <div class="tb-submenu tb-submenu-right">
+                  <button type="button" class="tb-submenu-item" @click="openTodoModal(); openToolbarMenu = ''">
+                    <span>➕ 录入审稿意见</span>
+                  </button>
+                  <button type="button" class="tb-submenu-item" @click="openExportModal(); openToolbarMenu = ''">
+                    <span>✉️ 导出回复信 (MD / LaTeX)</span>
+                  </button>
+                  <button type="button" class="tb-submenu-item" @click="openPaperExportModal(); openToolbarMenu = ''">
+                    <span>📦 导出带痕稿件 / 返修材料包</span>
+                  </button>
+                </div>
+              </div>
+            </template>
 
-          <template x-if="activeWorkbench === 'paper'">
-            <label class="toggle-pill" :class="{ active: settings.auto_compile }" title="默认关闭，避免频繁自动编译占用资源">
-              <input type="checkbox" :checked="settings.auto_compile" @change="toggleAutoCompile($event.target.checked)" />
-              <span x-text="settings.auto_compile ? '自动编译: 开' : '自动编译: 关'"></span>
-            </label>
-          </template>
+            <!-- Paper Group: 编译（点击直达编译，悬浮展开自动编译开关与状态） -->
+            <template x-if="activeWorkbench === 'paper'">
+              <div
+                class="tb-menu no-drag"
+                :class="{ 'is-open': openToolbarMenu === 'compile' }"
+                @mouseenter="openToolbarMenu = 'compile'"
+                @mouseleave="if (openToolbarMenu === 'compile') openToolbarMenu = ''"
+              >
+                <button
+                  type="button"
+                  class="btn btn-mint btn-sm tb-compile-btn"
+                  :disabled="!canCompileCurrentTarget() || isCompiling()"
+                  @click="triggerCompile()"
+                  :title="statusLabel() + '（点击立即编译，悬浮配置自动编译）'"
+                >
+                  <span class="spinner" x-show="isCompiling()"></span>
+                  <span class="tb-status-dot" x-show="!isCompiling()" :class="'status-' + statusBadgeClass()"></span>
+                  <span x-text="isCompiling() ? '编译中...' : '立即编译'"></span>
+                  <span class="tb-caret">▾</span>
+                </button>
+                <div class="tb-submenu tb-submenu-right" @click.stop>
+                  <div class="tb-submenu-section" style="flex-direction:row;justify-content:space-between;align-items:center;">
+                    <span class="tb-submenu-label" style="margin:0;">编译状态</span>
+                    <span class="status-pill" :class="'status-' + statusBadgeClass()" x-text="statusLabel()"></span>
+                  </div>
+                  <label class="tb-submenu-check">
+                    <input type="checkbox" :checked="settings.auto_compile" @change="toggleAutoCompile($event.target.checked)" />
+                    <span>保存文件时自动编译</span>
+                  </label>
+                  <button type="button" class="tb-submenu-item" @click="openCompilerModal(); openToolbarMenu = ''">
+                    <span>⚙️ 编译器路径与 TeX 安装...</span>
+                  </button>
+                </div>
+              </div>
+            </template>
 
-          <template x-if="activeWorkbench === 'paper'">
-            <span class="status-pill" :class="'status-' + statusBadgeClass()">
-              <span class="spinner" x-show="isCompiling()"></span>
-              <span x-text="statusLabel()"></span>
-            </span>
-          </template>
+            <!-- Patent Group: 快照与导出 -->
+            <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
+              <div
+                class="tb-menu no-drag"
+                :class="{ 'is-open': openToolbarMenu === 'patent_ops' }"
+                @mouseenter="openToolbarMenu = 'patent_ops'"
+                @mouseleave="if (openToolbarMenu === 'patent_ops') openToolbarMenu = ''"
+              >
+                <button type="button" class="btn btn-mint btn-sm" @click="exportPatentDocx()" :disabled="isExportingDocx" title="点击导出 Word，悬浮保存快照">
+                  <span x-text="isExportingDocx ? '导出中...' : '导出与快照'"></span>
+                  <span class="tb-caret">▾</span>
+                </button>
+                <div class="tb-submenu tb-submenu-right">
+                  <button type="button" class="tb-submenu-item" :disabled="isExportingDocx" @click="exportPatentDocx(); openToolbarMenu = ''">
+                    <span>📄 导出交底书 Word (.docx)</span>
+                  </button>
+                  <button type="button" class="tb-submenu-item" @click="openSnapshotModal(); openToolbarMenu = ''">
+                    <span>📸 保存版本快照</span>
+                  </button>
+                </div>
+              </div>
+            </template>
 
-          <template x-if="activeWorkbench === 'paper'">
-            <button
-              class="btn btn-mint btn-sm"
-              :disabled="!canCompileCurrentTarget() || isCompiling()"
-              @click="triggerCompile()"
+            <!-- Shared Group: AI 协同（MCP / 帮助 / 更新） -->
+            <div
+              class="tb-menu no-drag"
+              :class="{ 'is-open': openToolbarMenu === 'ai' }"
+              @mouseenter="openToolbarMenu = 'ai'"
+              @mouseleave="if (openToolbarMenu === 'ai') openToolbarMenu = ''"
             >
-              <span class="spinner" x-show="isCompiling()"></span>
-              <span x-text="isCompiling() ? '正在编译...' : '立即编译'"></span>
-            </button>
-          </template>
-
-          <template x-if="activeWorkbench === 'paper'">
-            <button class="icon-pill-btn" @click="openCompilerModal()" title="编译器设置与 TeX 安装">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
-          </template>
-
-          <!-- Patent Controls (Right) -->
-          <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
-            <button class="btn btn-soft btn-sm" @click="openSnapshotModal()">保存快照</button>
-          </template>
-          <template x-if="activeWorkbench === 'patent' && patent.patent_dir">
-            <button class="btn btn-mint btn-sm" :disabled="isExportingDocx" @click="exportPatentDocx()">
-              <span x-text="isExportingDocx ? '导出中...' : '导出交底书 Word'"></span>
-            </button>
-          </template>
-          <template x-if="activeWorkbench === 'patent'">
-            <button class="icon-pill-btn" @click="openPatentSettings()" title="生命周期与年费提醒服务设置">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
-          </template>
-
-          <template x-if="updaterStatus.has_update">
-            <button
-              class="btn btn-mint btn-sm update-pill-btn"
-              @click="openUpdateModal()"
-              :title="'发现新版本 v' + updaterStatus.latest_version + '，点击查看更新并一键覆盖安装'"
-            >
-              <span x-text="updaterStatus.state === 'downloading' ? ('下载更新 ' + (updaterStatus.progress_pct || 0) + '%') : (updaterStatus.state === 'ready' ? '⬆ 安装 v' + updaterStatus.latest_version : '⬆ 新版本 v' + updaterStatus.latest_version)"></span>
-            </button>
-          </template>
-
-          <button class="btn btn-soft btn-sm" @click="openMcpModal()" title="查看标准 MCP Server 接入地址、配置模板与工具列表">🔌 MCP</button>
-          <button
-            class="btn btn-sm"
-            :class="terminalOpen ? 'btn-indigo' : 'btn-soft'"
-            @click="toggleTerminal()"
-            title="展开/收起内置 ConPTY 终端 (Ctrl+`)"
-          >⌨ 终端</button>
-          <button class="btn btn-soft btn-sm" @click="openHelpModal(activeWorkbench === 'patent' ? 'patent_init' : 'init')" title="帮助与 AI 助手提示词">帮助</button>
+              <button type="button" class="tb-menu-trigger" @click.stop="openToolbarMenu = (openToolbarMenu === 'ai' ? '' : 'ai')" title="MCP Server、AI 提示词与版本更新">
+                <span>🔌 AI/协同</span>
+                <span class="tb-caret">▾</span>
+              </button>
+              <div class="tb-submenu tb-submenu-right">
+                <button type="button" class="tb-submenu-item" @click="openMcpModal(); openToolbarMenu = ''">
+                  <span>🔌 MCP Server 接入与工具</span>
+                </button>
+                <button type="button" class="tb-submenu-item" @click="openHelpModal(activeWorkbench === 'patent' ? 'patent_init' : 'init'); openToolbarMenu = ''">
+                  <span>❓ 帮助与 AI 助手提示词</span>
+                </button>
+                <button type="button" class="tb-submenu-item" @click="updaterStatus.has_update ? openUpdateModal() : checkForUpdates(false); openToolbarMenu = ''">
+                  <span x-text="updaterStatus.has_update ? ('⬆️ 立即升级 v' + updaterStatus.latest_version) : ('🔄 检查更新 (当前 v' + appVersion + ')')"></span>
+                </button>
+              </div>
             </div>
+
+            <!-- Pinned Quick Icons (Never crowded out or scrolled away) -->
+            <template x-if="updaterStatus.has_update">
+              <button
+                class="btn btn-mint btn-sm update-pill-btn"
+                @click="openUpdateModal()"
+                :title="'发现新版本 v' + updaterStatus.latest_version + '，点击查看更新并一键覆盖安装'"
+              >
+                <span x-text="updaterStatus.state === 'downloading' ? ((updaterStatus.progress_pct || 0) + '%') : ('⬆ v' + updaterStatus.latest_version)"></span>
+              </button>
+            </template>
+
+            <button
+              class="icon-pill-btn"
+              :class="{ active: terminalOpen }"
+              @click="toggleTerminal()"
+              title="内置 AI 终端 (Ctrl+`)"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 10l3 3-3 3"/><line x1="12" y1="16" x2="17" y2="16"/></svg>
+            </button>
+
+            <button
+              class="icon-pill-btn"
+              @click="activeWorkbench === 'paper' ? openCompilerModal() : openPatentSettings()"
+              :title="activeWorkbench === 'paper' ? '编译器与模块设置' : '生命周期与年费提醒设置'"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
           </div>
-          <button
-            class="toolbar-scroll-btn toolbar-scroll-right"
-            x-show="toolbarCanScrollRight"
-            @click="scrollToolbarBy(220)"
-            title="向右滑动工具栏"
-          >›</button>
         </div>
 
         <template x-if="isDesktopShell">

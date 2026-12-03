@@ -193,6 +193,9 @@ function sidecarApp() {
     totalPages: 0,
     zoomScale: 1.15,
     autoFitPdf: readBoolPref("rs_auto_fit_pdf", true),
+    openToolbarMenu: "",
+    _singleZoomScale: null,
+    _splitZoomScale: null,
     _pdfStageResizeObserver: null,
     _lastStageWidth: 0,
     _zoomRasterTimer: null,
@@ -455,13 +458,17 @@ function sidecarApp() {
           e.preventDefault();
           this.toggleTerminal();
         } else if (e.key === "Escape") {
-          if (this.inlineConfirm.open) this.closeInlineConfirm();
+          if (this.openToolbarMenu) this.openToolbarMenu = "";
+          else if (this.inlineConfirm.open) this.closeInlineConfirm();
           else if (this.showUpdateModal) this.showUpdateModal = false;
           else if (this.showCloseConfirmModal) this.showCloseConfirmModal = false;
           else if (this.confirmModal.open) this.confirmModal.open = false;
         }
       });
       window.addEventListener("pointerdown", (e) => {
+        if (this.openToolbarMenu && !e.target?.closest?.(".tb-menu")) {
+          this.openToolbarMenu = "";
+        }
         if (this.inlineConfirm.open && !e.target?.closest?.(".inline-confirm-box")) {
           this.closeInlineConfirm();
         }
@@ -1974,6 +1981,15 @@ function sidecarApp() {
     },
 
     async switchViewMode(mode) {
+      const prevMode = this.viewMode;
+      const wasPdf = prevMode === "diff" || prevMode === "clean" || prevMode === "split";
+      const prevLayout = prevMode === "split" ? "split" : "single";
+      const nextLayout = mode === "split" ? "split" : "single";
+      if (wasPdf && !this.autoFitPdf) {
+        if (prevLayout === "split") this._splitZoomScale = this.zoomScale;
+        else this._singleZoomScale = this.zoomScale;
+      }
+
       this.viewMode = mode;
       if (mode === "bilingual") {
         await this.loadBilingualState();
@@ -1983,7 +1999,9 @@ function sidecarApp() {
         await this.loadPaperInsights();
         return;
       }
-      await this.renderCurrentView(true);
+      await this.$nextTick();
+      const layoutChanged = prevLayout !== nextLayout;
+      await this.renderCurrentView(true, false, layoutChanged);
     },
 
     async loadBilingualState(manuscript = this.activeManuscript) {
@@ -2102,7 +2120,7 @@ function sidecarApp() {
       }
     },
 
-    async renderCurrentView(preserveScroll = false, forceReload = false) {
+    async renderCurrentView(preserveScroll = false, forceReload = false, layoutChanged = false) {
       if (this.activeDocTarget.type === "main" && !this.isPdfViewMode()) {
         return;
       }
@@ -2158,9 +2176,15 @@ function sidecarApp() {
         }
         this.totalPages = maxPages;
         this.currentPage = maxPages ? Math.max(1, Math.min(this.currentPage || 1, maxPages)) : 1;
-        if (this.autoFitPdf && refWidth > 0) {
-          const fit = this.computeFitWidthScale(refWidth);
-          if (fit) this.zoomScale = fit;
+        const fit = refWidth > 0 ? this.computeFitWidthScale(refWidth) : null;
+        if (this.autoFitPdf && fit) {
+          this.zoomScale = fit;
+        } else if (layoutChanged) {
+          if (typeof this._splitZoomScale === "number") {
+            this.zoomScale = this._splitZoomScale;
+          } else if (fit) {
+            this.zoomScale = fit;
+          }
         }
         for (const { el, entry, isDiff } of mounted) {
           this._mountPdfSlots(el, entry, isDiff);
@@ -2187,6 +2211,7 @@ function sidecarApp() {
           forceReload,
           kind === "diff",
           preserveScroll,
+          layoutChanged,
         );
         return;
       }
@@ -2232,7 +2257,7 @@ function sidecarApp() {
       return entry;
     },
 
-    async _renderCachedPdfInto(cacheKey, url, container, token, updateCounter, forceReload, isDiff, preserveScroll) {
+    async _renderCachedPdfInto(cacheKey, url, container, token, updateCounter, forceReload, isDiff, preserveScroll, layoutChanged = false) {
       const stage = document.getElementById("pdf-stage");
       const maxScroll = stage ? Math.max(1, stage.scrollHeight - stage.clientHeight) : 1;
       const savedRatio = preserveScroll && stage ? stage.scrollTop / maxScroll : 0;
@@ -2243,9 +2268,15 @@ function sidecarApp() {
           this.totalPages = entry.numPages;
           this.currentPage = Math.max(1, Math.min(this.currentPage || 1, entry.numPages));
         }
-        if (this.autoFitPdf && entry.baseWidth > 0) {
-          const fit = this.computeFitWidthScale(entry.baseWidth);
-          if (fit) this.zoomScale = fit;
+        const fit = entry.baseWidth > 0 ? this.computeFitWidthScale(entry.baseWidth) : null;
+        if (this.autoFitPdf && fit) {
+          this.zoomScale = fit;
+        } else if (layoutChanged) {
+          if (typeof this._singleZoomScale === "number") {
+            this.zoomScale = this._singleZoomScale;
+          } else if (fit) {
+            this.zoomScale = fit;
+          }
         }
         this._mountPdfSlots(container, entry, isDiff);
         await this._rasterizeVisibleSlots(token);
@@ -2675,6 +2706,13 @@ function sidecarApp() {
       this._pdfStageResizeObserver.observe(stage);
     },
 
+    _recordLayoutZoom(scaleVal) {
+      if (this.activeDocTarget.type === "main") {
+        if (this.viewMode === "split") this._splitZoomScale = scaleVal;
+        else if (this.isPdfViewMode()) this._singleZoomScale = scaleVal;
+      }
+    },
+
     onPdfWheel(ev) {
       if (!(ev.ctrlKey || ev.metaKey)) return;
       const inPdf = (this.activeDocTarget.type === "main" && this.isPdfViewMode())
@@ -2688,6 +2726,7 @@ function sidecarApp() {
       const step = ev.deltaY < 0 ? 0.1 : -0.1;
       const next = Math.max(0.45, Math.min(3.0, Number((this.zoomScale + step).toFixed(2))));
       if (next !== this.zoomScale) {
+        this._recordLayoutZoom(next);
         this.applyZoomScale(next, { anchorClientY: ev.clientY, delayMs: 140 });
       }
     },
@@ -2698,12 +2737,14 @@ function sidecarApp() {
         writeBoolPref("rs_auto_fit_pdf", false);
       }
       const next = Math.max(0.45, Math.min(3.0, Number((this.zoomScale + delta).toFixed(2))));
+      this._recordLayoutZoom(next);
       this.applyZoomScale(next, { preserveScroll: true, delayMs: 90 });
     },
 
     resetZoom() {
       this.autoFitPdf = false;
       writeBoolPref("rs_auto_fit_pdf", false);
+      this._recordLayoutZoom(1.0);
       this.applyZoomScale(1.0, { preserveScroll: true, delayMs: 60 });
     },
 

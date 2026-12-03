@@ -115,8 +115,9 @@ function extractMathAndCode(rawText, katexObj) {
       if (found > i + 1) {
         const inner = src.slice(i + 1, found);
         const afterClose = src[found + 1] || "";
-        // Typora / Pandoc inline math rule: no edge whitespace inside $...$ and no digit right after closing $ (avoids "$100 to $200")
-        const invalidEdges = /^\s/.test(inner) || /\s$/.test(inner) || /^\d/.test(afterClose);
+        const hasEdgeSpace = /^\s/.test(inner) || /\s$/.test(inner);
+        const isAdjacentCurrency = /^\d[\d,.\s]*$/.test(inner) && /^\d/.test(afterClose);
+        const invalidEdges = hasEdgeSpace || isAdjacentCurrency;
         if (!invalidEdges) {
           out += stash(renderKatexExpr(inner, false, katexObj), false);
           i = found + 1;
@@ -139,10 +140,14 @@ function formatTexProseAndInlineMarkdown(escapedLine) {
 
   // Remove labels & normalize common TeX prose macros
   s = s.replace(/\\label\{[^{}]*\}/g, "");
+  s = s.replace(/\\texorpdfstring\{([^{}]*)\}\{[^{}]*\}/g, "$1");
   s = s.replace(/\\textbf\{([^{}]*)\}/g, "<strong>$1</strong>");
   s = s.replace(/\\(?:textit|emph)\{([^{}]*)\}/g, "<em>$1</em>");
   s = s.replace(/\\texttt\{([^{}]*)\}/g, '<code class="acad-inline-code">$1</code>');
+  s = s.replace(/\\textsc\{([^{}]*)\}/g, '<span class="acad-sc">$1</span>');
+  s = s.replace(/\\(?:text|textrm|textsf|mbox)\{([^{}]*)\}/g, "$1");
   s = s.replace(/\\underline\{([^{}]*)\}/g, "<u>$1</u>");
+  s = s.replace(/\\xspace\b/g, "");
 
   // Format citations & cross-references cleanly
   s = s.replace(/\\(?:cite[a-zA-Z*]*)(?:\[([^\]]*)\])?\{([^{}]*)\}/g, (_, opt, keys) => {
@@ -154,7 +159,13 @@ function formatTexProseAndInlineMarkdown(escapedLine) {
   s = s.replace(/\\url\{([^{}]*)\}/g, '<span class="acad-url">$1</span>');
   s = s.replace(/\\href\{([^{}]*)\}\{([^{}]*)\}/g, "$2");
 
-  // Unescape common LaTeX characters & punctuation
+  // Gracefully display custom zero-arg prose macros like \DiffSelect{} without leaking raw backslash/braces
+  s = s.replace(/\\([A-Za-z][A-Za-z0-9]*)\{\}/g, '<span class="acad-macro">$1</span>');
+
+  // Normalize TeX thin/control spacing & escapes outside math
+  s = s.replace(/\\[,;:]/g, "&thinsp;");
+  s = s.replace(/\\!/g, "");
+  s = s.replace(/\\\s+/g, " ");
   s = s.replace(/\\([%&#_$])/g, "$1");
   s = s.replace(/``/g, "“").replace(/''/g, "”");
   s = s.replace(/---/g, "—").replace(/--/g, "–");

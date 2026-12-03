@@ -126,6 +126,9 @@ body {
 .desktop-frameless .segmented-capsule,
 .desktop-frameless .toggle-pill,
 .desktop-frameless .help-tip,
+.desktop-frameless .tb-menu,
+.desktop-frameless .tb-submenu,
+.desktop-frameless .tb-submenu *,
 .desktop-frameless .no-drag {
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -500,11 +503,14 @@ body {
 }
 
 .quick-toolbar {
+  position: relative;
+  z-index: 40;
+  overflow: visible;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 18px;
   box-shadow: var(--shadow-card);
-  padding: 7px 10px 7px 12px;
+  padding: 6px 10px 6px 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -513,68 +519,229 @@ body {
   min-width: 0;
 }
 
-.toolbar-scroll-wrap {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-}
-
-.toolbar-scroll-track {
+.tb-bar {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  scroll-behavior: smooth;
-  padding: 1px 0;
+  gap: 8px;
+  overflow: visible;
 }
 
-.toolbar-scroll-track::-webkit-scrollbar {
-  display: none;
+.tb-zone {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: visible;
 }
 
-.toolbar-scroll-btn {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 26px;
+.tb-zone-left {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+}
+
+.tb-zone-center {
+  flex: 0 0 auto;
+  justify-content: center;
+}
+
+.tb-zone-right {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.tb-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tb-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--surface-subtle);
   color: var(--ink);
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1;
-  display: grid;
-  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
   cursor: pointer;
-  z-index: 4;
-  box-shadow: 0 2px 8px rgba(27, 26, 51, 0.12);
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-  transition: background 0.14s ease, transform 0.14s ease;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.toolbar-scroll-btn:hover {
+.tb-menu:hover .tb-menu-trigger,
+.tb-menu.is-open .tb-menu-trigger {
+  background: #fff;
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.tb-trigger-label {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-caret {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.tb-compile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tb-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.tb-status-dot.status-ok { background: #10b981; }
+.tb-status-dot.status-warn { background: #f59e0b; }
+.tb-status-dot.status-err { background: #ef4444; }
+.tb-status-dot.status-busy { background: #6366f1; }
+
+.tb-submenu {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  min-width: 230px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s;
+  z-index: 95;
+}
+
+/* Transparent hover bridge prevents submenu flicker as mouse moves down */
+.tb-submenu::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  height: 12px;
+}
+
+.tb-submenu-right {
+  left: auto;
+  right: 0;
+}
+
+.tb-submenu-wide {
+  min-width: 280px;
+  padding: 10px;
+  gap: 8px;
+}
+
+.tb-menu:hover .tb-submenu,
+.tb-menu.is-open .tb-submenu {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.tb-submenu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tb-submenu-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.tb-submenu-select {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.tb-submenu-select:focus {
+  border-color: var(--indigo);
+  background: #fff;
+}
+
+.tb-submenu-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  padding: 7px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition: background 0.12s ease;
+}
+
+.tb-submenu-item:hover:not(:disabled) {
   background: var(--surface-subtle);
 }
 
-.toolbar-scroll-left { left: 0; }
-.toolbar-scroll-right { right: 0; }
+.tb-submenu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
-.toolbar-cluster {
+.tb-submenu-check {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.tb-submenu-check:hover {
+  background: var(--surface-subtle);
+}
+
+.icon-pill-btn.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #fff;
 }
 
 .segmented-capsule {
@@ -1337,7 +1504,7 @@ body {
 
 .pdf-split-wrap {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
   gap: 14px;
   align-items: start;
   animation: fadeIn 0.22s ease;
@@ -3522,6 +3689,15 @@ body {
   background: #f1f5f9;
   font-family: var(--mono, Consolas, monospace);
   font-size: 0.9em;
+}
+
+.acad-prose .acad-sc {
+  font-variant: small-caps;
+  letter-spacing: 0.02em;
+}
+
+.acad-prose .acad-macro {
+  font-weight: 500;
 }
 
 .acad-prose .acad-quote {
