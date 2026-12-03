@@ -212,6 +212,7 @@ def test_chinese_installer_localization_and_upgrade_script() -> None:
         assert required in isl_text
 
     iss_text = iss_path.read_text(encoding="utf-8-sig")
+    assert "AppMutex=" not in iss_text
     for required in (
         'MessagesFile: "ChineseSimplified.isl"',
         "ShowLanguageDialog=no",

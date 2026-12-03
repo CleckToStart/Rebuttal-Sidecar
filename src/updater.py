@@ -150,14 +150,47 @@ def _verify_pe_executable(path: Path) -> bool:
         return False
 
 
+def _detect_install_scope_flag() -> str:
+    """Return '/ALLUSERS' when installed system-wide only, else '/CURRENTUSER'."""
+    if os.name != "nt":
+        return "/CURRENTUSER"
+    try:
+        import winreg
+
+        subkey = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4A1E7F9-9C3A-4F6D-8F14-7B8A5C2E1D09}_is1"
+        has_hkcu = False
+        has_hklm = False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey):
+                has_hkcu = True
+        except OSError:
+            pass
+        if not has_hkcu:
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey):
+                    has_hklm = True
+            except OSError:
+                pass
+        if has_hklm and not has_hkcu:
+            return "/ALLUSERS"
+    except Exception:
+        pass
+    return "/CURRENTUSER"
+
+
 def launch_detached_installer(installer_path: Path, silent: bool = True) -> None:
     """Launch setup .exe completely detached from the parent Windows Job Object."""
     resolved = Path(installer_path).resolve()
     if not _verify_pe_executable(resolved):
         raise ValueError(f"安装包文件无效或不存在: {resolved}")
 
-    args_str = "/SILENT /CLOSEAPPLICATIONS /SP- /LAUNCHAFTER=1" if silent else "/CLOSEAPPLICATIONS /SP-"
-    args_list = ["/SILENT", "/CLOSEAPPLICATIONS", "/SP-", "/LAUNCHAFTER=1"] if silent else ["/CLOSEAPPLICATIONS", "/SP-"]
+    scope_flag = _detect_install_scope_flag()
+    if silent:
+        args_list = ["/SILENT", scope_flag, "/CLOSEAPPLICATIONS", "/SP-", "/LAUNCHAFTER=1"]
+        args_str = " ".join(args_list)
+    else:
+        args_list = ["/CLOSEAPPLICATIONS", "/SP-"]
+        args_str = " ".join(args_list)
 
     if os.name == "nt":
         # ShellExecuteW opens through the shell so it does not inherit JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.

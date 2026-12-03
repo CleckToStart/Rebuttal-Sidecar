@@ -27,7 +27,6 @@ SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\RebuttalSidecar.exe
 OutputDir=..\dist
 OutputBaseFilename=RebuttalSidecar-Setup-{#AppVersion}
-AppMutex=Local\RebuttalSidecar_SingleInstance_v1
 CloseApplications=force
 RestartApplications=yes
 ShowLanguageDialog=no
