@@ -66,6 +66,7 @@ from scanner import (
     scan_workspace,
     verify_git_baseline_ref,
 )
+from skills_manager import get_skill_install_status, install_skills_to_target
 from terminal_manager import TerminalManager
 from tex_installer import CTAN_MIRRORS, TexInstallerManager
 from todo_manager import VALID_ENGINES, TodoManager, compute_rebuttal_linkage
@@ -1883,6 +1884,33 @@ class SidecarApp:
             self._refresh_runtime_file()
             return _json_response(self._mcp_info_payload())
 
+        @app.get("/api/skills")
+        def get_skills_status():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            with self._state_lock:
+                ws = self.workspace
+            return _json_response(get_skill_install_status(project_root=ws.project_root if ws else None))
+
+        @app.post("/api/skills/install")
+        def post_skills_install():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            body = request.json or {}
+            target_id = str(body.get("target_id", "")).strip()
+            skill_names = body.get("skills") if isinstance(body.get("skills"), list) else None
+            with self._state_lock:
+                ws = self.workspace
+            proj_root = ws.project_root if ws else None
+            try:
+                res = install_skills_to_target(target_id, skill_names=skill_names, project_root=proj_root)
+                status_info = get_skill_install_status(project_root=proj_root)
+                return _json_response({**res, **status_info})
+            except (ValueError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
         # ---------------- Built-in ConPTY Terminal Routes ----------------
 
         @app.get("/api/terminal/info")
@@ -2080,7 +2108,13 @@ class SidecarApp:
 
     def _mcp_info_payload(self) -> dict:
         base_url = f"http://127.0.0.1:{self.port}" if self.port else "http://127.0.0.1:0"
-        return build_connection_info(base_url, self.config.mcp)
+        payload = build_connection_info(base_url, self.config.mcp)
+        payload["tools"] = [
+            {"name": t["name"], "description": t["description"]}
+            for t in self.mcp_server._active_tool_definitions()
+        ]
+        payload["prompts_count"] = len(self.mcp_server._active_prompt_definitions())
+        return payload
 
     def _refresh_runtime_file(self) -> None:
         if not self.port:

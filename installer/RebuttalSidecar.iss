@@ -49,11 +49,13 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut (创建桌面快�
 Name: "contextmenu"; Description: "Add Explorer right-click menu: 用 Rebuttal Sidecar 打开"; GroupDescription: "Additional tasks:"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "web\pdfjs\*"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: core
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "web\pdfjs\*,skills\*"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: core
 Source: "{#SourceDir}\web\pdfjs\*"; DestDir: "{app}\web\pdfjs"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: paper
+Source: "{#SourceDir}\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: paper
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\web\pdfjs"; Check: not WizardIsComponentSelected('paper')
+Type: filesandordirs; Name: "{app}\skills"; Check: not WizardIsComponentSelected('paper')
 
 [UninstallDelete]
 Type: files; Name: "{app}\features.json"

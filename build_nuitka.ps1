@@ -78,6 +78,7 @@ if (-not $InstallerOnly) {
     $SrcDir = Join-Path $RepoRoot "src"
     $MainPy = Join-Path $SrcDir "main.py"
     $WebDir = Join-Path $RepoRoot "web"
+    $SkillsDir = Join-Path $RepoRoot "skills"
     $env:PYTHONPATH = $SrcDir
 
     $modeArgs = @("--standalone")
@@ -112,6 +113,7 @@ if (-not $InstallerOnly) {
         --include-module=clr `
         --include-package-data=webview `
         --include-data-dir="$WebDir=web" `
+        --include-data-dir="$SkillsDir=skills" `
         --include-data-files="$IconPath=assets/icon.ico" `
         --nofollow-import-to=pytest,unittest,tkinter,_tkinter,PIL,numpy,pydoc,pdb,doctest `
         --remove-output `

@@ -11,6 +11,7 @@ from config import AppConfig
 from diff_engine import _backfill_missing_assets, _sync_manuscript_to_build
 from scanner import scan_workspace
 from server import SidecarApp
+from skills_manager import install_skills_to_target
 from watcher import _fast_should_drop_manuscript
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -193,6 +194,19 @@ def test_http_research_docs_crud_and_template_init(tmp_path: Path) -> None:
         with urllib.request.urlopen(f"{base}/api/research-docs?key=todo", timeout=5) as resp:
             fetched = json.loads(resp.read().decode("utf-8"))
         assert fetched["content"] == "# TODO\n- [x] Done\n"
+
+        # Desktop Skills status & custom install target test
+        with urllib.request.urlopen(f"{base}/api/skills", timeout=5) as resp:
+            skills_status = json.loads(resp.read().decode("utf-8"))
+        assert len(skills_status["skills"]) == 7
+        assert len(skills_status["targets"]) >= 5
+
+        dest = tmp_path / "client_skills"
+        synced = install_skills_to_target("custom", custom_dir=dest)
+        assert synced["count"] == 7
+        for s in EXPECTED_SKILLS:
+            assert (dest / s / "SKILL.md").is_file()
+        assert (dest / "research-docs-workflow" / "assets" / "master_design.md").is_file()
     finally:
         app.stop()
 

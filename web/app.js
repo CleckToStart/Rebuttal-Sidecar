@@ -311,6 +311,8 @@ function sidecarApp() {
 
     showMcpModal: false,
     mcpSnippetTab: "json_http",
+    skillsInfo: { skills: [], targets: [] },
+    installingSkillTarget: "",
     mcpInfo: {
       enabled: true,
       fixed_port: 0,
@@ -2978,8 +2980,32 @@ function sidecarApp() {
     },
 
     async openMcpModal() {
-      await this.loadMcpInfo();
+      await Promise.allSettled([this.loadMcpInfo(), this.loadSkillsInfo()]);
       this.showMcpModal = true;
+    },
+
+    async loadSkillsInfo() {
+      try {
+        this.skillsInfo = await apiJson("/api/skills");
+      } catch {
+        // Ignore if unavailable.
+      }
+    },
+
+    async installSkillsToTarget(targetId) {
+      this.installingSkillTarget = targetId;
+      try {
+        const res = await apiJson("/api/skills/install", {
+          method: "POST",
+          body: JSON.stringify({ target_id: targetId }),
+        });
+        this.skillsInfo = { skills: res.skills || [], targets: res.targets || [] };
+        this.showToast(`已同步 ${res.count || 0} 套 Skill 至 ${res.target_label || res.dest_dir}`, "打开目录", res.dest_dir || "");
+      } catch (err) {
+        this.showToast(`Skill 同步失败: ${err.message}`);
+      } finally {
+        this.installingSkillTarget = "";
+      }
     },
 
     mcpConfigSnippet() {

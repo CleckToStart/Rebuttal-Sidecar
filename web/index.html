@@ -2498,6 +2498,30 @@
           </div>
         </div>
 
+        <div class="meta-card-box" x-show="isPaperEnabled()">
+          <div class="toolchain-header">
+            <span>内置科研 Agent Skills 一键同步</span>
+            <span class="role-chip" x-text="(skillsInfo.skills || []).length + ' 套规范'"></span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px;">
+            MCP 已原生通过 <code>prompts</code> 与 <code>sidecar://skills/*</code> 暴露全部论文规范；如需让 AI 助手日常对话自动触发，可一键同步至本机客户端目录：
+          </div>
+          <div class="module-toggle-list">
+            <template x-for="t in (skillsInfo.targets || [])" :key="t.id">
+              <div class="module-toggle-row">
+                <div class="module-toggle-info">
+                  <strong x-text="t.label"></strong>
+                  <span x-text="t.dest_dir || '请先打开科研项目目录'"></span>
+                </div>
+                <div class="module-toggle-ctrl">
+                  <span class="module-status-pill" :class="t.installed_count >= t.total_count && t.total_count > 0 ? 'is-on' : ''" x-text="t.available ? ('已同步 ' + t.installed_count + '/' + t.total_count) : '未打开项目'"></span>
+                  <button type="button" class="btn btn-mint btn-sm" :disabled="!t.available || installingSkillTarget === t.id" @click="installSkillsToTarget(t.id)" x-text="installingSkillTarget === t.id ? '同步中...' : '一键同步'"></button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
         <div class="meta-card-box">
           <div class="toolchain-header">
             <span>已暴露标准 MCP 工具与资源</span>

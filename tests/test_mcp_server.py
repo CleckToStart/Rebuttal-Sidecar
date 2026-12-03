@@ -65,6 +65,8 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
         assert st == 200
         assert init_res["result"]["protocolVersion"] == "2025-03-26"
         assert init_res["result"]["serverInfo"]["name"] == "rebuttal-sidecar"
+        assert "sidecar://skills/" in init_res["result"]["instructions"]
+        assert "prompts" in init_res["result"]["capabilities"]
 
         st_notif, notif_res = _rpc(base, None, "notifications/initialized")
         assert st_notif == 202
@@ -80,7 +82,32 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
 
         _, res_list = _rpc(base, 4, "resources/list")
         uris = {r["uri"] for r in res_list["result"]["resources"]}
-        assert uris == {"sidecar://status", "sidecar://paper/todos", "sidecar://patent/overview"}
+        assert {
+            "sidecar://status",
+            "sidecar://paper/todos",
+            "sidecar://patent/overview",
+            "sidecar://skills/research-docs-workflow",
+            "sidecar://skills/academic-paper-writing",
+        } <= uris
+
+        _, res_skill = _rpc(base, 40, "resources/read", {"uri": "sidecar://skills/academic-paper-writing"})
+        assert "Appendix Hygiene" in res_skill["result"]["contents"][0]["text"]
+        assert res_skill["result"]["contents"][0]["mimeType"] == "text/markdown"
+
+        _, prompts_res = _rpc(base, 41, "prompts/list")
+        prompt_names = {p["name"] for p in prompts_res["result"]["prompts"]}
+        assert len(prompt_names) == 7
+        assert "paper-rebuttal-workflow" in prompt_names
+
+        _, got_prompt = _rpc(
+            base,
+            42,
+            "prompts/get",
+            {"name": "paper-rebuttal-workflow", "arguments": {"task": "Handle R1 appendix weight objection"}},
+        )
+        prompt_text = got_prompt["result"]["messages"][0]["content"]["text"]
+        assert "Fix-and-Recenter" in prompt_text
+        assert "Handle R1 appendix weight objection" in prompt_text
 
         _, bad_method = _rpc(base, 5, "unknown/method")
         assert bad_method["error"]["code"] == -32601

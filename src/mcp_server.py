@@ -19,6 +19,7 @@ from patent_manager import ensure_demo_patent
 from patent_timeline import collect_all_patent_alerts
 from patent_vcs import create_snapshot, list_snapshots
 from scanner import list_baselines, read_research_doc, save_research_doc, scan_research_docs
+from skills_manager import discover_skills, read_skill_markdown
 from todo_manager import compute_rebuttal_linkage
 
 MCP_PROTOCOL_LATEST = "2025-03-26"
@@ -505,7 +506,73 @@ class McpServer:
             if uri.startswith("sidecar://patent/") and not patent_on:
                 continue
             res.append(item)
+        if paper_on:
+            for s in discover_skills():
+                res.append(
+                    {
+                        "uri": f"sidecar://skills/{s['name']}",
+                        "name": f"Skill: {s['name']}",
+                        "description": s["description"],
+                        "mimeType": "text/markdown",
+                    }
+                )
         return res
+
+    def _build_instructions(self) -> str:
+        parts = [
+            "You are connected to Rebuttal Sidecar (local academic paper lifecycle & patent companion).",
+        ]
+        if self._module_enabled("paper"):
+            parts.append(
+                "Paper-lifecycle skills (docs workflow, ideation/intuition, literature/evidence, experiment ledger, "
+                "academic writing & appendix hygiene, dual-track pre-submission review, and peer-review rebuttal) are "
+                "bundled as MCP prompts (prompts/list, prompts/get) and Markdown resources (sidecar://skills/<name>). "
+                "Fetch the relevant skill instructions before planning or modifying paper docs, manuscripts, or rebuttals."
+            )
+        if self._module_enabled("patent"):
+            parts.append(
+                "Patent workbench tools are active for disclosure.md editing, DOCX bidirectional redline extraction, "
+                "feedback decomposition, reference numeral audits, and snapshots."
+            )
+        return " ".join(parts)
+
+    def _active_prompt_definitions(self) -> list[dict[str, Any]]:
+        if not self._module_enabled("paper"):
+            return []
+        prompts: list[dict[str, Any]] = []
+        for s in discover_skills():
+            prompts.append(
+                {
+                    "name": s["name"],
+                    "description": s["description"],
+                    "arguments": [
+                        {
+                            "name": "task",
+                            "description": "Optional specific research, manuscript, review, or rebuttal context.",
+                            "required": False,
+                        }
+                    ],
+                }
+            )
+        return prompts
+
+    def _get_prompt(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if not self._module_enabled("paper"):
+            raise ValueError("论文管理模块当前未启用或未安装")
+        skill = read_skill_markdown(name)
+        text = skill["content"]
+        task = str((arguments or {}).get("task") or "").strip()
+        if task:
+            text = f"{text.rstrip()}\n\n## Current Task Context\n\n{task}\n"
+        return {
+            "description": skill["description"],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": {"type": "text", "text": text},
+                }
+            ],
+        }
 
     def handle_jsonrpc(self, raw_payload: Any) -> tuple[Any | None, int]:
         """Process a parsed JSON-RPC object or batch; returns (response_obj_or_None, http_status)."""
@@ -549,8 +616,10 @@ class McpServer:
                         "capabilities": {
                             "tools": {"listChanged": False},
                             "resources": {"subscribe": False, "listChanged": False},
+                            "prompts": {"listChanged": False},
                         },
                         "serverInfo": SERVER_INFO,
+                        "instructions": self._build_instructions(),
                     },
                 )
 
@@ -577,7 +646,14 @@ class McpServer:
                 return _jsonrpc_ok(req_id, self._read_resource(uri))
 
             if method == "prompts/list":
-                return _jsonrpc_ok(req_id, {"prompts": []})
+                return _jsonrpc_ok(req_id, {"prompts": self._active_prompt_definitions()})
+
+            if method == "prompts/get":
+                pname = str(params.get("name", "")).strip()
+                pargs = params.get("arguments")
+                if pargs is not None and not isinstance(pargs, dict):
+                    return _jsonrpc_err(req_id, -32602, "prompts/get 'arguments' must be an object")
+                return _jsonrpc_ok(req_id, self._get_prompt(pname, pargs or {}))
 
             return _jsonrpc_err(req_id, -32601, f"Method not found: {method}")
         except ValueError as exc:
@@ -586,6 +662,20 @@ class McpServer:
             return _jsonrpc_err(req_id, -32603, f"Internal error: {exc}")
 
     def _read_resource(self, uri: str) -> dict:
+        if uri.startswith("sidecar://skills/"):
+            if not self._module_enabled("paper"):
+                raise ValueError("论文管理模块当前未启用或未安装")
+            skill_name = uri[len("sidecar://skills/"):].strip()
+            skill = read_skill_markdown(skill_name)
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "text/markdown",
+                        "text": skill["content"],
+                    }
+                ]
+            }
         if uri == "sidecar://status":
             data = self._tool_get_sidecar_status({})
         elif uri == "sidecar://paper/todos":

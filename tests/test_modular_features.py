@@ -140,6 +140,13 @@ def test_patent_only_and_live_module_toggling(tmp_path: Path) -> None:
         assert blocked_call["isError"] is True
         blocked_doc_call = _rpc(f"{base}/mcp", 3, "tools/call", {"name": "read_research_doc", "arguments": {"key": "all"}})
         assert blocked_doc_call["isError"] is True
+
+        prompts = _rpc(f"{base}/mcp", 4, "prompts/list")["prompts"]
+        assert prompts == []
+        res_uris = {r["uri"] for r in _rpc(f"{base}/mcp", 5, "resources/list")["resources"]}
+        assert not any(u.startswith("sidecar://skills/") for u in res_uris)
+        code_p, err_p = _http_json(f"{base}/mcp", method="POST", body={"jsonrpc": "2.0", "id": 6, "method": "prompts/get", "params": {"name": "research-docs-workflow"}})
+        assert code_p == 200 and err_p["error"]["code"] == -32602
     finally:
         app_pat.stop()
 
@@ -181,8 +188,9 @@ def test_inno_setup_iss_declares_modular_components() -> None:
         'Name: "core"',
         'Name: "paper"',
         'Name: "patent"',
-        r'Excludes: "web\pdfjs\*"',
+        r'Excludes: "web\pdfjs\*,skills\*"',
         r'Source: "{#SourceDir}\web\pdfjs\*"',
+        r'Source: "{#SourceDir}\skills\*"',
         "features.json",
         "wpSelectComponents",
     ):
