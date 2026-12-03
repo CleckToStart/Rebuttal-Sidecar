@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from bilingual_manager import load_bilingual_state, save_bilingual_translations
 from demo_workspace import ensure_demo_workspace
 from diff_engine import extract_diff_hunks, get_manuscript_diff_tex_path
 from docx_engine import export_markdown_to_docx
@@ -339,6 +340,41 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "get_bilingual_segments",
+        "description": "Extract ordered English LaTeX segments (title, abstract, headings, paragraphs, float captions) with hashes and translation status for MCP-delegated EN->ZH paper translation.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "only_untranslated": _bool_prop("When true, return only 'untranslated' or 'stale' segments."),
+                "start": {"type": "integer", "description": "Zero-based pagination offset (default 0)."},
+                "limit": {"type": "integer", "description": "Maximum segments to return per call (default 40, max 100)."},
+            }
+        ),
+    },
+    {
+        "name": "save_bilingual_translation",
+        "description": "Save Chinese translations for manuscript segments into .rebuttal_bilingual.json, export standard Chinese Markdown (<entry>_zh.md), and refresh the desktop EN/ZH side-by-side UI.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "translations": {
+                    "type": "array",
+                    "description": "List of {id, zh_text} translations mapped to get_bilingual_segments IDs.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "zh_text": {"type": "string"},
+                        },
+                        "required": ["id", "zh_text"],
+                    },
+                },
+                "export_markdown": _bool_prop("Whether to regenerate standard Chinese Markdown <entry>_zh.md (default true)."),
+            },
+            required=["translations"],
+        ),
+    },
+    {
         "name": "get_patent_overview",
         "description": "Get active patent metadata, documents, figures, snapshot history, reference numeral check, lifecycle stage, and CNIPA fee schedule.",
         "inputSchema": _obj_schema({}),
@@ -453,6 +489,8 @@ PAPER_TOOL_NAMES = {
     "trigger_latex_compile",
     "read_research_doc",
     "save_research_doc",
+    "get_bilingual_segments",
+    "save_bilingual_translation",
 }
 
 PATENT_TOOL_NAMES = {
@@ -527,7 +565,8 @@ class McpServer:
                 "Paper-lifecycle skills (docs workflow, ideation/intuition, literature/evidence, experiment ledger, "
                 "academic writing & appendix hygiene, dual-track pre-submission review, and peer-review rebuttal) are "
                 "bundled as MCP prompts (prompts/list, prompts/get) and Markdown resources (sidecar://skills/<name>). "
-                "Fetch the relevant skill instructions before planning or modifying paper docs, manuscripts, or rebuttals."
+                "Fetch the relevant skill instructions before planning or modifying paper docs, manuscripts, or rebuttals. "
+                "For bilingual EN->ZH manuscript translation, call get_bilingual_segments then save_bilingual_translation."
             )
         if self._module_enabled("patent"):
             parts.append(
@@ -715,6 +754,8 @@ class McpServer:
             "trigger_latex_compile": self._tool_trigger_latex_compile,
             "read_research_doc": self._tool_read_research_doc,
             "save_research_doc": self._tool_save_research_doc,
+            "get_bilingual_segments": self._tool_get_bilingual_segments,
+            "save_bilingual_translation": self._tool_save_bilingual_translation,
             "get_patent_overview": self._tool_get_patent_overview,
             "read_patent_document": self._tool_read_patent_document,
             "save_patent_markdown": self._tool_save_patent_markdown,
@@ -856,6 +897,49 @@ class McpServer:
             self.app.workspace_info["research_docs"] = docs_meta
         self.app.broker.publish("WORKSPACE_UPDATED", self.app.get_workspace_payload())
         return {"doc": doc, "research_docs": docs_meta}
+
+    def _tool_get_bilingual_segments(self, args: dict[str, Any]) -> dict:
+        name, mdir = self._resolve_manuscript(args)
+        state = load_bilingual_state(mdir)
+        segs = list(state["segments"])
+        if args.get("only_untranslated"):
+            segs = [s for s in segs if s["status"] in ("untranslated", "stale")]
+        start = max(0, int(args.get("start") or 0))
+        limit = max(1, min(100, int(args.get("limit") or 40)))
+        sliced = segs[start : start + limit]
+        return {
+            "manuscript": name,
+            "entry_tex": state["entry_tex"],
+            "zh_markdown_rel": state["zh_markdown_rel"],
+            "summary": state["summary"],
+            "total_filtered": len(segs),
+            "start": start,
+            "returned": len(sliced),
+            "segments": sliced,
+        }
+
+    def _tool_save_bilingual_translation(self, args: dict[str, Any]) -> dict:
+        name, mdir = self._resolve_manuscript(args)
+        translations = args.get("translations")
+        if not isinstance(translations, list):
+            raise ValueError("translations must be a list of {id, zh_text}")
+        export_md = bool(args.get("export_markdown", True))
+        state = save_bilingual_translations(mdir, translations, export_markdown=export_md)
+        self.app.broker.publish(
+            "BILINGUAL_UPDATED",
+            {
+                "manuscript": name,
+                "summary": state["summary"],
+                "zh_markdown_exists": state["zh_markdown_exists"],
+            },
+        )
+        return {
+            "manuscript": name,
+            "updated_ids": state.get("updated_ids", []),
+            "zh_markdown_path": state["zh_markdown_path"],
+            "zh_markdown_exists": state["zh_markdown_exists"],
+            "summary": state["summary"],
+        }
 
     def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:
         name, mdir = self._resolve_manuscript(args)

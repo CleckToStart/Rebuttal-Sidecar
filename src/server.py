@@ -21,7 +21,9 @@ from typing import Callable
 
 from bottle import Bottle, HTTPResponse, request, response
 
+from bilingual_manager import export_bilingual_markdown, load_bilingual_state, save_bilingual_translations
 from companion_templates import COMPANION_TEMPLATES, create_companion_file, read_companion_content
+from paper_insights import analyze_paper_insights
 from config import AppConfig
 from demo_workspace import ensure_demo_workspace
 from diff_engine import (
@@ -1232,6 +1234,89 @@ class SidecarApp:
                 shutil.copy2(src_path, out_path)
                 return _json_response({"cancelled": False, "exported_path": str(out_path), "files": [str(out_path)]})
             except (ValueError, FileNotFoundError, CompileError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.get("/api/bilingual")
+        def get_bilingual():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            name = _qstr("manuscript", self.active_manuscript)
+            try:
+                mdir = self._manuscript_dir(name)
+                return _json_response(load_bilingual_state(mdir))
+            except (ValueError, FileNotFoundError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.put("/api/bilingual")
+        def put_bilingual():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            body = request.json or {}
+            name = str(body.get("manuscript") or self.active_manuscript).strip()
+            translations = body.get("translations")
+            if not isinstance(translations, list):
+                return _json_response({"error": "translations must be a list of {id, zh_text}"}, status=400)
+            export_md = bool(body.get("export_markdown", True))
+            try:
+                mdir = self._manuscript_dir(name)
+                state = save_bilingual_translations(mdir, translations, export_markdown=export_md)
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+            self.broker.publish("BILINGUAL_UPDATED", {"manuscript": name, "summary": state["summary"], "zh_markdown_exists": state["zh_markdown_exists"]})
+            return _json_response(state)
+
+        @app.post("/api/bilingual/export")
+        def post_bilingual_export():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            body = request.json or {}
+            name = str(body.get("manuscript") or self.active_manuscript).strip()
+            mode = str(body.get("mode") or "zh_only").strip().lower()
+            mode = mode if mode in ("zh_only", "side_by_side") else "zh_only"
+            try:
+                mdir = self._manuscript_dir(name)
+                content = export_bilingual_markdown(mdir, mode=mode)
+                default_name = f"{name}_bilingual.md" if mode == "side_by_side" else f"{name}_zh.md"
+                out_path = self._resolve_export_target(
+                    body=body,
+                    default_dir=mdir,
+                    default_filename=default_name,
+                    required_ext=".md",
+                    file_types=("Markdown 文档 (*.md)", "所有文件 (*.*)"),
+                )
+                if out_path is None:
+                    return _json_response({"cancelled": True})
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(content, encoding="utf-8")
+                return _json_response({"cancelled": False, "exported_path": str(out_path), "mode": mode})
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                return _json_response({"error": str(exc)}, status=400)
+
+        @app.get("/api/paper/insights")
+        def get_paper_insights():
+            if not self.is_module_enabled("paper"):
+                return self._module_disabled_response("paper")
+            name = _qstr("manuscript", self.active_manuscript)
+            try:
+                mdir = self._manuscript_dir(name)
+                with self._state_lock:
+                    ws = self.workspace
+                if not ws:
+                    raise ValueError("No workspace opened")
+                todo_doc = self.todo_mgr.load(mdir)
+                status = self.coordinator.get_status(name, ws=ws)
+                diff_tex = get_manuscript_diff_tex_path(ws, name)
+                baselines = list_baselines(ws, name, include_all_commits=False)
+                report = analyze_paper_insights(
+                    ws=ws,
+                    manuscript_name=name,
+                    todo_doc=todo_doc,
+                    compile_status=status,
+                    diff_tex_path=diff_tex,
+                    baselines=baselines,
+                )
+                return _json_response(report)
+            except (ValueError, FileNotFoundError) as exc:
                 return _json_response({"error": str(exc)}, status=400)
 
         @app.get("/api/events")

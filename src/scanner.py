@@ -81,6 +81,39 @@ COMPANION_ROLES = (
 COMPANION_TEXT_KEYWORDS = ("title", "highlight", "cover", "response", "rebuttal", "declaration", "credit", "author", "abstract")
 GENERIC_DIR_TOKENS = {"main", "paper", "doc", "docs", "manuscript", "manuscripts", "tex"}
 IGNORED_MANUSCRIPT_DIRS = {"latex_templates", "templates"}
+MANUSCRIPT_CONTAINER_CANDIDATES = (
+    "docs/manuscripts",
+    "docs/manuscript",
+    "manuscripts",
+    "manuscript",
+    "docs/papers",
+    "docs/paper",
+    "papers",
+    "paper",
+)
+MANUSCRIPT_CONTAINER_NAMES = {"manuscripts", "manuscript", "papers", "paper"}
+FALLBACK_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    "dist",
+    "build",
+    "src",
+    "tests",
+    "test",
+    "scripts",
+    "installer",
+    "skills",
+    "web",
+    "assets",
+    "latex_templates",
+    "templates",
+    "figure_edit",
+    "datas",
+    "_archive",
+}
 RESEARCH_CORE_DOCS = (
     ("master_design", "主文档 (Master Design)", "master_design.md"),
     ("claims_ledger", "台账 (Claims Ledger)", "claims_ledger.md"),
@@ -248,6 +281,29 @@ class WorkspacePaths:
     manuscripts_dir: Path
     git_root: Path | None
     single_manuscript: Path | None = None
+    layout_mode: str = "standard"
+
+
+def _iter_active_subdirs(parent: Path, git_root: Path | None = None) -> list[Path]:
+    if not parent.is_dir():
+        return []
+    out: list[Path] = []
+    for sub in sorted(parent.iterdir(), key=lambda p: p.name.lower()):
+        if not sub.is_dir() or sub.name.startswith((".", "_")):
+            continue
+        if sub.name.lower() in IGNORED_MANUSCRIPT_DIRS or sub.name.lower() in FALLBACK_SKIP_DIRS:
+            continue
+        if is_git_ignored(sub, git_root):
+            continue
+        out.append(sub)
+    return out
+
+
+def _container_status(container: Path, git_root: Path | None = None) -> tuple[bool, bool]:
+    """Return (has_subfolder_manuscripts, has_direct_entry_tex)."""
+    has_sub = any(find_entry_tex(sub) is not None for sub in _iter_active_subdirs(container, git_root))
+    has_direct = find_entry_tex(container) is not None
+    return has_sub, has_direct
 
 
 def _strip_tex_comment(line: str) -> str:
@@ -295,33 +351,81 @@ def _find_git_root(start_dir: Path) -> Path | None:
 
 
 def resolve_workspace(path_str: str) -> WorkspacePaths:
-    """Resolve project_root, manuscripts_dir, and optional git_root from a user path."""
+    """Resolve project_root, manuscripts_dir, and optional git_root from a user path flexibly."""
     target = Path(path_str).expanduser().resolve()
     if not target.is_dir():
         raise FileNotFoundError(f"Workspace directory not found: {target}")
 
-    nested = target / "docs" / "manuscripts"
+    git_root = _find_git_root(target)
     single_manuscript: Path | None = None
-    if nested.is_dir():
-        project_root = target
-        manuscripts_dir = nested
-    elif target.name == "manuscripts" and target.parent.name == "docs":
-        project_root = target.parent.parent
-        manuscripts_dir = target
-    elif find_entry_tex(target) is not None:
-        project_root = target
-        manuscripts_dir = target.parent
-        single_manuscript = target
-    else:
-        project_root = target
-        manuscripts_dir = target
+    layout_mode = "standard"
 
-    git_root = _find_git_root(project_root)
+    if find_entry_tex(target) is not None:
+        if target.parent.name.lower() in MANUSCRIPT_CONTAINER_NAMES and target.parent.parent.name.lower() == "docs":
+            project_root = target.parent.parent.parent
+            manuscripts_dir = target.parent
+        else:
+            project_root = target
+            manuscripts_dir = target.parent
+        single_manuscript = target
+        layout_mode = "single"
+    else:
+        existing_containers = [
+            target / Path(rel)
+            for rel in MANUSCRIPT_CONTAINER_CANDIDATES
+            if (target / Path(rel)).is_dir()
+        ]
+        chosen_container: Path | None = None
+        chosen_is_direct_single = False
+        for cand in existing_containers:
+            has_sub, has_direct = _container_status(cand, git_root)
+            if has_sub or has_direct:
+                chosen_container = cand
+                chosen_is_direct_single = (not has_sub) and has_direct
+                break
+        if chosen_container is None and existing_containers:
+            chosen_container = existing_containers[0]
+
+        if chosen_container is not None:
+            project_root = target
+            if chosen_is_direct_single:
+                single_manuscript = chosen_container
+                manuscripts_dir = chosen_container.parent
+                layout_mode = "single"
+            else:
+                manuscripts_dir = chosen_container
+                layout_mode = "standard"
+        elif target.name.lower() in MANUSCRIPT_CONTAINER_NAMES:
+            project_root = target.parent.parent if target.parent.name.lower() == "docs" else target.parent
+            manuscripts_dir = target
+            layout_mode = "standard"
+        else:
+            project_root = target
+            direct_subs = _iter_active_subdirs(target, git_root)
+            if any(find_entry_tex(sub) is not None for sub in direct_subs):
+                manuscripts_dir = target
+                layout_mode = "fallback"
+            else:
+                found_parent: Path | None = None
+                for sub in direct_subs:
+                    for grand in _iter_active_subdirs(sub, git_root):
+                        if find_entry_tex(grand) is not None:
+                            found_parent = sub
+                            break
+                    if found_parent is not None:
+                        break
+                manuscripts_dir = found_parent if found_parent is not None else target
+                layout_mode = "fallback" if found_parent is not None else "standard"
+
+    if git_root is None and project_root != target:
+        git_root = _find_git_root(project_root)
+
     return WorkspacePaths(
         project_root=project_root,
         manuscripts_dir=manuscripts_dir,
         git_root=git_root,
         single_manuscript=single_manuscript,
+        layout_mode=layout_mode,
     )
 
 
@@ -402,9 +506,18 @@ def scan_workspace(path_str: str) -> dict:
                 }
             )
 
+    detected_container = ""
+    try:
+        rel_c = ws.manuscripts_dir.resolve().relative_to(ws.project_root.resolve()).as_posix()
+        detected_container = "" if rel_c == "." else rel_c
+    except ValueError:
+        detected_container = ws.manuscripts_dir.name
+
     return {
         "project_root": str(ws.project_root),
         "manuscripts_dir": str(ws.manuscripts_dir),
+        "detected_container": detected_container,
+        "layout_mode": ws.layout_mode,
         "git_root": str(ws.git_root) if ws.git_root else "",
         "manuscripts": manuscripts,
         "archive_baselines": list_archive_baselines(ws.manuscripts_dir),

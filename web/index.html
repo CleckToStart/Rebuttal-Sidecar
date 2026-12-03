@@ -410,6 +410,8 @@
             <button class="seg-btn" :class="{ active: viewMode === 'diff' }" @click="switchViewMode('diff')">Diff 对比</button>
             <button class="seg-btn" :class="{ active: viewMode === 'clean' }" @click="switchViewMode('clean')">Clean 净版</button>
             <button class="seg-btn" :class="{ active: viewMode === 'split' }" @click="switchViewMode('split')">双栏对照</button>
+            <button class="seg-btn" :class="{ active: viewMode === 'bilingual' }" @click="switchViewMode('bilingual')">中英对照</button>
+            <button class="seg-btn" :class="{ active: viewMode === 'insights' }" @click="switchViewMode('insights')">透视洞察</button>
           </div>
         </template>
 
@@ -722,7 +724,7 @@
                   </span>
                 </div>
 
-                <div class="viewer-controls" x-show="activeDocTarget.type === 'main' || companionViewMode === 'pdf'">
+                <div class="viewer-controls" x-show="(activeDocTarget.type === 'main' && isPdfViewMode()) || (activeDocTarget.type === 'companion' && companionViewMode === 'pdf')">
                   <button class="btn btn-soft btn-sm" @click="stepPage(-1)" :disabled="currentPage <= 1">‹</button>
                   <span class="page-indicator" x-text="totalPages ? (currentPage + ' / ' + totalPages) : '- / -'"></span>
                   <button class="btn btn-soft btn-sm" @click="stepPage(1)" :disabled="currentPage >= totalPages">›</button>
@@ -740,32 +742,330 @@
                   <span>正在沙盒中执行 LaTeX 编译，请稍候...</span>
                 </div>
 
-                <!-- Main Manuscript PDF Views -->
+                <!-- Main Manuscript Views -->
                 <template x-if="activeDocTarget.type === 'main'">
                   <div style="height:100%;">
-                    <template x-if="!hasCurrentModePdf()">
-                      <div class="pdf-empty">
-                        <div>
-                          <p x-text="pdfEmptyMessage()"></p>
-                          <button class="btn btn-mint" :disabled="!activeManuscript || isCompiling()" @click="triggerCompile()">
-                            <span class="spinner" x-show="isCompiling()"></span>
-                            <span x-text="isCompiling() ? '正在编译...' : '立即编译预览'"></span>
-                          </button>
+                    <template x-if="isPdfViewMode()">
+                      <div style="height:100%;">
+                        <template x-if="!hasCurrentModePdf()">
+                          <div class="pdf-empty">
+                            <div>
+                              <p x-text="pdfEmptyMessage()"></p>
+                              <button class="btn btn-mint" :disabled="!activeManuscript || isCompiling()" @click="triggerCompile()">
+                                <span class="spinner" x-show="isCompiling()"></span>
+                                <span x-text="isCompiling() ? '正在编译...' : '立即编译预览'"></span>
+                              </button>
+                            </div>
+                          </div>
+                        </template>
+
+                        <div class="pdf-canvas-wrap" x-show="viewMode !== 'split' && hasCurrentModePdf()" id="single-pdf-container"></div>
+                        <div class="pdf-split-wrap" x-show="viewMode === 'split' && (compileStatus.has_clean || compileStatus.has_diff)">
+                          <div class="split-col">
+                            <div class="split-col-title">Clean 净版</div>
+                            <div id="split-clean-container"></div>
+                          </div>
+                          <div class="split-col">
+                            <div class="split-col-title">Diff 修订版</div>
+                            <div id="split-diff-container"></div>
+                          </div>
                         </div>
                       </div>
                     </template>
 
-                    <div class="pdf-canvas-wrap" x-show="viewMode !== 'split' && hasCurrentModePdf()" id="single-pdf-container"></div>
-                    <div class="pdf-split-wrap" x-show="viewMode === 'split' && (compileStatus.has_clean || compileStatus.has_diff)">
-                      <div class="split-col">
-                        <div class="split-col-title">Clean 净版</div>
-                        <div id="split-clean-container"></div>
+                    <!-- MCP-Delegated Bilingual EN/ZH View -->
+                    <template x-if="viewMode === 'bilingual'">
+                      <div class="bilingual-pane">
+                        <div class="bilingual-topbar">
+                          <div class="bilingual-stats">
+                            <span class="badge badge-info" x-text="'进度 ' + (bilingualState.summary?.translated || 0) + '/' + (bilingualState.summary?.total || 0) + ' (' + (bilingualState.summary?.coverage_pct || 0) + '%)'"></span>
+                            <template x-if="(bilingualState.summary?.stale || 0) > 0">
+                              <span class="badge badge-warn" x-text="(bilingualState.summary?.stale || 0) + ' 段英文已改待重译'"></span>
+                            </template>
+                            <div class="chip-row">
+                              <button type="button" class="chip" :class="{ active: bilingualFilter === 'all' }" @click="bilingualFilter = 'all'">全部</button>
+                              <button type="button" class="chip" :class="{ active: bilingualFilter === 'untranslated' }" @click="bilingualFilter = 'untranslated'">待翻译</button>
+                              <button type="button" class="chip" :class="{ active: bilingualFilter === 'stale' }" @click="bilingualFilter = 'stale'">英文已改</button>
+                              <button type="button" class="chip" :class="{ active: bilingualFilter === 'translated' }" @click="bilingualFilter = 'translated'">已同步</button>
+                            </div>
+                          </div>
+                          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                            <button type="button" class="btn btn-mint btn-sm" @click="copyBilingualPrompt()" x-text="aiCopyTag === 'bilingual' ? '✓ 已复制翻译指令' : '✨ 复制 AI 翻译指令 (MCP)'"></button>
+                            <button type="button" class="btn btn-soft btn-sm" @click="loadBilingualState()" :disabled="bilingualLoading">刷新</button>
+                            <button type="button" class="btn btn-indigo btn-sm" @click="exportBilingualFile('zh_only')">导出中文稿 (.md)</button>
+                            <button type="button" class="btn btn-soft btn-sm" @click="exportBilingualFile('side_by_side')">导出对照 (.md)</button>
+                          </div>
+                        </div>
+
+                        <template x-if="bilingualLoading">
+                          <div class="empty-hint" style="padding:28px;text-align:center;">正在解析 LaTeX 英文段落...</div>
+                        </template>
+
+                        <template x-if="!bilingualLoading && filteredBilingualSegments().length === 0">
+                          <div class="empty-hint" style="padding:28px;text-align:center;">当前筛选下暂无段落（可通过左侧「✨ 复制 AI 翻译指令 (MCP)」委托 Agent 自动填充标准中文稿）。</div>
+                        </template>
+
+                        <div class="bilingual-rows" x-show="!bilingualLoading && filteredBilingualSegments().length > 0">
+                          <template x-for="seg in filteredBilingualSegments()" :key="seg.id">
+                            <div class="bilingual-row" :class="'status-' + seg.status">
+                              <div class="bilingual-cell en-cell">
+                                <div class="bilingual-cell-head">
+                                  <code x-text="seg.id"></code>
+                                  <span class="role-chip" x-text="seg.section"></span>
+                                  <span class="role-chip" x-text="seg.zone === 'appendix' ? '附录' : '正文'"></span>
+                                </div>
+                                <div class="bilingual-en-text" x-text="seg.en_text"></div>
+                              </div>
+                              <div class="bilingual-cell zh-cell">
+                                <div class="bilingual-cell-head">
+                                  <span
+                                    class="module-status-pill"
+                                    :class="seg.status === 'translated' ? 'is-on' : (seg.status === 'stale' ? 'is-uninstalled' : '')"
+                                    x-text="seg.status === 'translated' ? '已同步' : (seg.status === 'stale' ? '英文已改待重译' : '待翻译')"
+                                  ></span>
+                                  <button type="button" class="link-btn" @click="toggleBilingualEdit(seg)" x-text="bilingualEditId === seg.id ? '取消' : '编辑'"></button>
+                                </div>
+                                <template x-if="bilingualEditId !== seg.id">
+                                  <div class="bilingual-zh-text" :class="{ muted: !seg.zh_text }" x-text="seg.zh_text || '尚未翻译 — 可点击右上「复制 AI 翻译指令」由 MCP Agent 自动生成并实时回写。'"></div>
+                                </template>
+                                <template x-if="bilingualEditId === seg.id">
+                                  <div style="display:flex;flex-direction:column;gap:6px;">
+                                    <textarea class="code-textarea" rows="3" x-model="bilingualEditDraft"></textarea>
+                                    <div style="display:flex;justify-content:flex-end;gap:6px;">
+                                      <button type="button" class="btn btn-indigo btn-sm" @click="saveSingleBilingualSegment(seg.id)">保存并更新中文稿</button>
+                                    </div>
+                                  </div>
+                                </template>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
                       </div>
-                      <div class="split-col">
-                        <div class="split-col-title">Diff 修订版</div>
-                        <div id="split-diff-container"></div>
+                    </template>
+
+                    <!-- Paper Visual Command Center (Insights View) -->
+                    <template x-if="viewMode === 'insights'">
+                      <div class="insights-pane">
+                        <div class="insights-topbar">
+                          <div class="tabs-pill">
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'overview' }" @click="insightsSubTab = 'overview'">全景体检</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'claims' }" @click="insightsSubTab = 'claims'">主张溯源矩阵</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'appendix' }" @click="insightsSubTab = 'appendix'">附录偏置雷达</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'rebuttal' }" @click="insightsSubTab = 'rebuttal'">返修透视镜</button>
+                          </div>
+                          <button type="button" class="btn btn-soft btn-sm" @click="loadPaperInsights()" :disabled="insightsLoading" x-text="insightsLoading ? '分析中...' : '↻ 刷新洞察'"></button>
+                        </div>
+
+                        <template x-if="insightsLoading && !paperInsights">
+                          <div class="empty-hint" style="padding:28px;text-align:center;">正在聚合论文多维洞察数据...</div>
+                        </template>
+
+                        <!-- Subtab 1: Pre-Flight Readiness & Multi-Submission Evolution -->
+                        <template x-if="paperInsights && insightsSubTab === 'overview'">
+                          <div class="insights-section-stack">
+                            <div class="meta-card-box">
+                              <div class="toolchain-header">
+                                <span>投稿前 6 维体检红绿灯（Pre-Flight Check）</span>
+                                <span class="role-chip" x-text="paperInsights.entry_tex"></span>
+                              </div>
+                              <div class="preflight-grid">
+                                <template x-for="chk in (paperInsights.preflight || [])" :key="chk.id">
+                                  <div class="preflight-card" :class="'pf-' + chk.status">
+                                    <div class="preflight-head">
+                                      <strong x-text="chk.title"></strong>
+                                      <span class="pf-dot" x-text="chk.status === 'pass' ? '通过' : (chk.status === 'fail' ? '阻断' : '注意')"></span>
+                                    </div>
+                                    <div class="preflight-summary" x-text="chk.summary"></div>
+                                    <template x-if="(chk.details || []).length > 0">
+                                      <ul class="preflight-details">
+                                        <template x-for="(d, idx) in chk.details" :key="idx">
+                                          <li x-text="d"></li>
+                                        </template>
+                                      </ul>
+                                    </template>
+                                  </div>
+                                </template>
+                              </div>
+                            </div>
+
+                            <div class="meta-card-box">
+                              <div class="toolchain-header">
+                                <span>多投稿与版本演进轨</span>
+                                <span class="sub-stat" x-text="(paperInsights.evolution?.submissions || []).length + ' 个稿件目录'"></span>
+                              </div>
+                              <div class="evo-row">
+                                <template x-for="sub in (paperInsights.evolution?.submissions || [])" :key="sub.name">
+                                  <button type="button" class="evo-node" :class="{ active: sub.active }" @click="selectMainManuscript(sub.name)">
+                                    <strong x-text="sub.name"></strong>
+                                    <span x-text="sub.entry_tex"></span>
+                                  </button>
+                                </template>
+                              </div>
+                              <template x-if="(paperInsights.evolution?.git_milestones || []).length > 0">
+                                <div class="evo-milestones">
+                                  <span style="font-size:11.5px;color:var(--muted);">历史基准里程碑：</span>
+                                  <template x-for="b in (paperInsights.evolution?.git_milestones || [])" :key="b.ref">
+                                    <span class="role-chip" x-text="b.label"></span>
+                                  </template>
+                                </div>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- Subtab 2: Claim-Evidence Traceability Matrix -->
+                        <template x-if="paperInsights && insightsSubTab === 'claims'">
+                          <div class="meta-card-box">
+                            <div class="toolchain-header">
+                              <span>主张 — 实验证据 — 论文正文三联溯源矩阵</span>
+                              <button type="button" class="btn btn-soft btn-sm" @click="openResearchDocModal('claims_ledger')">编辑 claims_ledger.md</button>
+                            </div>
+                            <template x-if="(paperInsights.claim_matrix || []).length === 0">
+                              <div class="empty-hint" style="padding:18px 8px;">
+                                尚未在 <code>docs/claims_ledger.md</code> 中解析到创新点台账行，请点击右上角「编辑 claims_ledger.md」按规范表格初始化。
+                              </div>
+                            </template>
+                            <div class="claim-matrix-list" x-show="(paperInsights.claim_matrix || []).length > 0">
+                              <template x-for="row in (paperInsights.claim_matrix || [])" :key="row.id">
+                                <div class="claim-row" :class="'health-' + row.health">
+                                  <div class="claim-col">
+                                    <div class="claim-id-row">
+                                      <code x-text="row.id"></code>
+                                      <span class="pf-dot" x-text="row.health === 'green' ? '闭环完备' : (row.health === 'amber' ? '待补齐' : '未验证')"></span>
+                                    </div>
+                                    <div class="claim-text" x-text="row.claim"></div>
+                                  </div>
+                                  <div class="claim-col">
+                                    <div class="claim-meta-label">实验与数据溯源</div>
+                                    <div class="claim-exp" x-text="(row.experiment || '未填') + (row.metric ? (' · ' + row.metric) : '')"></div>
+                                    <div class="claim-badges">
+                                      <span class="role-chip" x-text="row.ledger_status || 'Pending'"></span>
+                                      <span class="role-chip" :class="row.has_data_trace ? 'chip-doc-ready' : 'chip-warn'" x-text="row.has_data_trace ? 'datas/README 已匹配' : 'datas 溯源缺失'"></span>
+                                    </div>
+                                  </div>
+                                  <div class="claim-col">
+                                    <div class="claim-meta-label">正文落点</div>
+                                    <div class="claim-exp" x-text="row.target_section || '未标注目标章节'"></div>
+                                    <span class="role-chip" :class="row.in_manuscript ? 'chip-doc-ready' : 'chip-doc-missing'" x-text="row.in_manuscript ? '正文已引用/命中' : '正文未命中'"></span>
+                                  </div>
+                                </div>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- Subtab 3: Anti-Appendix-Bias Balance & Audit Radar -->
+                        <template x-if="paperInsights && insightsSubTab === 'appendix'">
+                          <div class="insights-section-stack">
+                            <div class="meta-card-box">
+                              <div class="toolchain-header">
+                                <span>全篇结构与抗附录偏置分布（Opening / Results / Appendix）</span>
+                                <span class="sub-stat" x-text="'正文 ' + (paperInsights.appendix_radar?.main_words || 0) + ' 词 · 附录 ' + (paperInsights.appendix_radar?.appendix_words || 0) + ' 词'"></span>
+                              </div>
+                              <div class="balance-bar-wrap">
+                                <div class="balance-seg seg-open" :style="'width:' + Math.max(4, paperInsights.appendix_radar?.opening_pct || 0) + '%'" :title="'立意与方法核心区 ' + (paperInsights.appendix_radar?.opening_pct || 0) + '%'"></div>
+                                <div class="balance-seg seg-results" :style="'width:' + Math.max(4, paperInsights.appendix_radar?.results_pct || 0) + '%'" :title="'正文结果区 ' + (paperInsights.appendix_radar?.results_pct || 0) + '%'"></div>
+                                <div class="balance-seg seg-app" x-show="(paperInsights.appendix_radar?.appendix_pct || 0) > 0" :style="'width:' + Math.max(4, paperInsights.appendix_radar?.appendix_pct || 0) + '%'" :title="'附录区 ' + (paperInsights.appendix_radar?.appendix_pct || 0) + '%'"></div>
+                              </div>
+                              <div class="balance-legend">
+                                <span><i>■</i> 立意与方法核心 (<strong x-text="(paperInsights.appendix_radar?.opening_pct || 0) + '%'"></strong>)</span>
+                                <span><i>■</i> 正文结果 (<strong x-text="(paperInsights.appendix_radar?.results_pct || 0) + '%'"></strong>)</span>
+                                <span><i>■</i> 附录补充 (<strong x-text="(paperInsights.appendix_radar?.appendix_pct || 0) + '%'"></strong>)</span>
+                                <span>意见分布：<code>[Main]</code> <strong x-text="paperInsights.appendix_radar?.todo_scope?.main || 0"></strong> 条 · <code>[Appendix]</code> <strong x-text="paperInsights.appendix_radar?.todo_scope?.appendix || 0"></strong> 条</span>
+                              </div>
+                            </div>
+
+                            <div class="meta-card-box" x-show="(paperInsights.appendix_radar?.param_warnings || []).length > 0 || (paperInsights.appendix_radar?.ai_tells || []).length > 0">
+                              <div class="toolchain-header">
+                                <span>正文-附录一致与 AI 腔调词扫描</span>
+                              </div>
+                              <template x-for="(pw, idx) in (paperInsights.appendix_radar?.param_warnings || [])" :key="'pw-' + idx">
+                                <div class="audit-warn-line" x-text="'⚠ ' + pw"></div>
+                              </template>
+                              <div class="ai-tell-chips" x-show="(paperInsights.appendix_radar?.ai_tells || []).length > 0">
+                                <template x-for="(at, idx) in (paperInsights.appendix_radar?.ai_tells || [])" :key="'at-' + idx">
+                                  <span class="role-chip chip-warn" x-text="at.term + ' ×' + at.count + ' (' + at.zone + ')'"></span>
+                                </template>
+                              </div>
+                            </div>
+
+                            <div class="meta-card-box">
+                              <div class="toolchain-header">
+                                <span>各章节词量与 Diff 修改热度</span>
+                              </div>
+                              <div class="section-heat-list">
+                                <template x-for="(sec, idx) in (paperInsights.appendix_radar?.sections || [])" :key="idx">
+                                  <div class="section-heat-row">
+                                    <span class="sec-name" x-text="(sec.zone === 'appendix' ? '[附录] ' : '') + sec.title"></span>
+                                    <span class="role-chip" x-text="sec.words + ' 词'"></span>
+                                    <template x-if="sec.hunks > 0">
+                                      <span class="badge badge-info" x-text="sec.hunks + ' 处修改'"></span>
+                                    </template>
+                                  </div>
+                                </template>
+                              </div>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- Subtab 4: Interactive Rebuttal Split-Lens -->
+                        <template x-if="paperInsights && insightsSubTab === 'rebuttal'">
+                          <div class="rebuttal-lens-wrap">
+                            <div class="lens-col lens-todos">
+                              <div class="toolchain-header">
+                                <span>审稿意见 (<span x-text="(paperInsights.rebuttal_lens?.todos || []).length"></span>)</span>
+                                <span class="role-chip" x-text="(paperInsights.rebuttal_lens?.summary?.linked_todos || 0) + ' 已锚定'"></span>
+                              </div>
+                              <div class="lens-list">
+                                <template x-for="item in (paperInsights.rebuttal_lens?.todos || [])" :key="item.id">
+                                  <button type="button" class="lens-todo-btn" :class="{ active: insightsSelectedTodoId === item.id }" @click="insightsSelectedTodoId = item.id">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                                      <code x-text="item.id"></code>
+                                      <span class="role-chip" x-text="item.scope === 'appendix' ? '[Appendix]' : '[Main]'"></span>
+                                    </div>
+                                    <div class="lens-todo-sum" x-text="item.summary"></div>
+                                  </button>
+                                </template>
+                              </div>
+                            </div>
+                            <div class="lens-col lens-detail">
+                              <template x-if="selectedLensTodo()">
+                                <div class="lens-detail-stack">
+                                  <div class="toolchain-header">
+                                    <strong x-text="selectedLensTodo().id + ' · ' + selectedLensTodo().reviewer"></strong>
+                                    <button type="button" class="btn btn-soft btn-sm" @click="switchViewMode('diff')">去 Diff PDF 查看上下文</button>
+                                  </div>
+                                  <div class="lens-hunk-block" x-show="(selectedLensTodo().linked_hunk_details || []).length === 0">
+                                    暂无绑定 latexdiff 修改块（可在左侧看板「关联改动」中一键绑定）。
+                                  </div>
+                                  <template x-for="h in (selectedLensTodo().linked_hunk_details || [])" :key="h.id">
+                                    <div class="lens-hunk-card">
+                                      <div class="lens-hunk-head">
+                                        <code x-text="h.id + ' · ' + h.section"></code>
+                                        <button type="button" class="link-btn" @click="jumpToDiffHunk(h.id)">跳页定位 →</button>
+                                      </div>
+                                      <template x-if="h.old_text">
+                                        <div class="hunk-del" x-text="'− ' + h.old_text"></div>
+                                      </template>
+                                      <template x-if="h.new_text">
+                                        <div class="hunk-add" x-text="'+ ' + h.new_text"></div>
+                                      </template>
+                                    </div>
+                                  </template>
+                                  <div class="lens-reply-box">
+                                    <div class="claim-meta-label">对应回复草稿</div>
+                                    <div x-text="selectedLensTodo().response_draft || '（暂无回复草稿）'"></div>
+                                  </div>
+                                </div>
+                              </template>
+                              <template x-if="!selectedLensTodo()">
+                                <div class="empty-hint" style="padding:24px;text-align:center;">点击左侧审稿意见，实时对比其锚定的删/增改句与回复草稿。</div>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
                       </div>
-                    </div>
+                    </template>
                   </div>
                 </template>
 

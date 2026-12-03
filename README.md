@@ -41,10 +41,11 @@
 
 ## 核心特性
 
-### 1. 论文返修工作台（Paper Rebuttal Workbench）
+### 1. 论文管理工作台（Paper Lifecycle Workbench）
 
+- **灵活目录发现与三文档底座**：兼容 `docs/manuscripts/`、`docs/manuscript/`、`manuscripts/`、`papers/` 及单稿直开等多种工程结构，自动排除 `latex_templates/` 等模板目录，内置 `docs/` 三文档（`master_design.md` / `claims_ledger.md` / `todo.md`）状态监测与编辑器。
 - **零污染沙盒编译**：自动展平嵌套 `\input` / `\include` 与注释清洗，支持全局缓存水合（Hydration），不向论文源码目录写入任何构建临时文件。
-- **多视图 PDF 实时审阅**：基于懒加载 **PDF.js** 提供 `Diff 对比`、`Clean 净版` 与 `双栏对照` 同步缩放/滚动浏览，支持导出差异 PDF 或 Clean PDF。
+- **多视图 PDF、MCP 中英对照与透视洞察**：基于懒加载 **PDF.js** 提供 `Diff 对比`、`Clean 净版`、`双栏对照`；新增委托 MCP Agent 自动翻译并导出标准中文稿的 **「中英对照」** 视图（含英文改动过期标黄），以及集结 6 维投稿前体检红绿灯、主张溯源矩阵、抗附录偏置分布雷达与返修三栏透视镜的 **「透视洞察」** 工作台。
 - **跨结构 Git / 归档基准**：支持任意提交、Tag、分支或 `_archive` 本地目录作为对比基准，即使经历过目录重构或章节拆分仍可准确还原旧版。
 - **审稿意见闭环看板**：在稿件目录维护原子写入的 `.rebuttal_todo.json`，支持按审稿人与状态（`待处理` / `AI 已改待核` / `已确认`）筛选，一键导出 Markdown 或 LaTeX 点对点 Rebuttal 回复信（自定义保存路径）。
 - **附属文档与可配置工具链**：自动识别 `Title Page`、`Highlights`（含逐条字数红线校验）、`Cover Letter` 与 `Declaration`；默认关闭自动编译避免占用 CPU，内置并行 TeX 工具链检测与 MiKTeX / TeX Live 镜像引导。
@@ -126,7 +127,7 @@ python -m venv .venv
 > 当桌面端已在运行时，`--mcp` 会自动复用桌面端 HTTP `/mcp` 端点（避免重复启动文件监听与状态冲突）；软件未启动时，`--mcp` 会自动以轻量独立模式完成所有读写、快照与 Word/Diff 操作。
 
 <details>
-<summary>查看完整 18 个内置 MCP 工具列表</summary>
+<summary>查看完整 20 个内置 MCP 工具列表</summary>
 
 | 工具名称 | 所属工作台 | 功能说明 |
 | :--- | :---: | :--- |
@@ -136,6 +137,8 @@ python -m venv .venv
 | `list_paper_manuscripts` | 论文 | 列出当前工程内所有稿件、附属文档及可用 Git/`_archive` 基线 |
 | `read_research_doc` | 论文 | 读取 `docs/` 下科研三文档（`master_design.md` / `claims_ledger.md` / `todo.md`） |
 | `save_research_doc` | 论文 | 原子写入或按规范模板初始化 `docs/` 下科研三文档并同步刷新前端 |
+| `get_bilingual_segments` | 论文 | 抽取结构化英文 LaTeX 段落（含哈希与翻译状态），供 AI 逐段翻译 |
+| `save_bilingual_translation` | 论文 | 回写段落中文译文、生成标准中文稿 `<entry>_zh.md` 并刷新中英对照视图 |
 | `list_review_todos` | 论文 | 读取审稿意见看板列表，支持按审稿人与处理状态筛选 |
 | `upsert_review_todo` | 论文 | 新增或更新 `.rebuttal_todo.json` 审稿意见条目与回复草稿 |
 | `delete_review_todo` | 论文 | 删除指定 ID 的审稿意见条目 |

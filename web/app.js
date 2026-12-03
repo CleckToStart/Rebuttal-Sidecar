@@ -167,6 +167,22 @@ function sidecarApp() {
     historySearch: "",
 
     viewMode: "diff",
+    bilingualLoading: false,
+    bilingualFilter: "all",
+    bilingualEditId: "",
+    bilingualEditDraft: "",
+    bilingualState: {
+      manuscript: "",
+      entry_tex: "",
+      zh_markdown_rel: "",
+      zh_markdown_exists: false,
+      summary: { total: 0, translated: 0, stale: 0, untranslated: 0, coverage_pct: 0 },
+      segments: [],
+    },
+    insightsLoading: false,
+    insightsSubTab: "overview",
+    insightsSelectedTodoId: "",
+    paperInsights: null,
     currentPage: 1,
     totalPages: 0,
     zoomScale: 1.15,
@@ -671,6 +687,12 @@ function sidecarApp() {
           this.compileStatus.message = `已修改: ${info.file}`;
         }
       });
+      es.addEventListener("BILINGUAL_UPDATED", async (e) => {
+        const info = JSON.parse(e.data);
+        if (info.manuscript === this.activeManuscript && (this.viewMode === "bilingual" || this.bilingualState.manuscript === this.activeManuscript)) {
+          await this.loadBilingualState(this.activeManuscript);
+        }
+      });
       es.addEventListener("COMPILE_START", (e) => {
         const info = JSON.parse(e.data);
         if (info.manuscript === this.activeManuscript) {
@@ -884,6 +906,11 @@ function sidecarApp() {
           this.viewMode = "clean";
         }
         await this.renderCurrentView(false);
+        if (this.viewMode === "bilingual") {
+          await this.loadBilingualState(name);
+        } else if (this.viewMode === "insights") {
+          await this.loadPaperInsights(name);
+        }
       }
     },
 
@@ -1089,7 +1116,13 @@ function sidecarApp() {
       if (this.activeDocTarget.type === "companion") {
         return `${this.activeDocTarget.role} (${this.activeDocTarget.name})`;
       }
-      return { diff: "修订对比视图 (Diff)", clean: "净版预览 (Clean)", split: "双栏同步对照" }[this.viewMode] || "PDF 预览";
+      return {
+        diff: "修订对比视图 (Diff)",
+        clean: "净版预览 (Clean)",
+        split: "双栏同步对照",
+        bilingual: "中英逐段对照与标准中文稿",
+        insights: "论文全生命周期透视洞察",
+      }[this.viewMode] || "PDF 预览";
     },
 
     viewerSubText() {
@@ -1795,12 +1828,114 @@ function sidecarApp() {
       return "尚未编译当前稿件。";
     },
 
+    isPdfViewMode() {
+      return this.viewMode === "diff" || this.viewMode === "clean" || this.viewMode === "split";
+    },
+
     async switchViewMode(mode) {
       this.viewMode = mode;
+      if (mode === "bilingual") {
+        await this.loadBilingualState();
+        return;
+      }
+      if (mode === "insights") {
+        await this.loadPaperInsights();
+        return;
+      }
       await this.renderCurrentView(true);
     },
 
+    async loadBilingualState(manuscript = this.activeManuscript) {
+      if (!manuscript) return;
+      this.bilingualLoading = true;
+      try {
+        this.bilingualState = await apiJson(`/api/bilingual?manuscript=${encodeURIComponent(manuscript)}`);
+      } catch (err) {
+        this.showToast(`加载中英对照失败: ${err.message}`);
+      } finally {
+        this.bilingualLoading = false;
+      }
+    },
+
+    filteredBilingualSegments() {
+      const segs = this.bilingualState?.segments || [];
+      if (this.bilingualFilter === "all") return segs;
+      return segs.filter((s) => s.status === this.bilingualFilter);
+    },
+
+    toggleBilingualEdit(seg) {
+      if (this.bilingualEditId === seg.id) {
+        this.bilingualEditId = "";
+        this.bilingualEditDraft = "";
+      } else {
+        this.bilingualEditId = seg.id;
+        this.bilingualEditDraft = seg.zh_text || "";
+      }
+    },
+
+    async saveSingleBilingualSegment(segId) {
+      try {
+        const res = await apiJson("/api/bilingual", {
+          method: "PUT",
+          body: JSON.stringify({
+            manuscript: this.activeManuscript,
+            translations: [{ id: segId, zh_text: this.bilingualEditDraft }],
+            export_markdown: true,
+          }),
+        });
+        this.bilingualState = res;
+        this.bilingualEditId = "";
+        this.bilingualEditDraft = "";
+        this.showToast(`已保存 ${segId} 并更新标准中文稿 (${res.zh_markdown_rel})`);
+      } catch (err) {
+        this.showToast(`保存译文失败: ${err.message}`);
+      }
+    },
+
+    copyBilingualPrompt() {
+      const ms = this.activeManuscript || "main";
+      const prompt = `请使用 Rebuttal Sidecar MCP 工具为当前活跃论文稿件「${ms}」生成完整、准确的标准学术中文稿并同步至中英对照视图：\n1. 分批调用 get_bilingual_segments(manuscript="${ms}", only_untranslated=true, limit=30) 读取待翻译或英文已修改的段落；\n2. 保持学术术语准确、保留行内公式 $...$ 与 \\cite{} 引用标记；\n3. 每翻译完一批，立即调用 save_bilingual_translation(manuscript="${ms}", translations=[{"id": "...", "zh_text": "..."}], export_markdown=true) 写回。\n完成后汇报已同步段落数与导出的标准中文 Markdown 文件路径。`;
+      this.copyAiPrompt(prompt, "bilingual");
+    },
+
+    async exportBilingualFile(mode = "zh_only") {
+      try {
+        const res = await apiJson("/api/bilingual/export", {
+          method: "POST",
+          body: JSON.stringify({ manuscript: this.activeManuscript, mode, pick_save_path: this.isDesktopShell }),
+        });
+        if (res.cancelled) return;
+        this.showToast(`已导出 ${mode === "side_by_side" ? "中英对照" : "标准中文"} Markdown`, "打开所在目录", res.exported_path);
+      } catch (err) {
+        this.showToast(`导出失败: ${err.message}`);
+      }
+    },
+
+    async loadPaperInsights(manuscript = this.activeManuscript) {
+      if (!manuscript) return;
+      this.insightsLoading = true;
+      try {
+        this.paperInsights = await apiJson(`/api/paper/insights?manuscript=${encodeURIComponent(manuscript)}`);
+        const todos = this.paperInsights?.rebuttal_lens?.todos || [];
+        if (todos.length > 0 && !todos.some((t) => t.id === this.insightsSelectedTodoId)) {
+          this.insightsSelectedTodoId = todos[0].id;
+        }
+      } catch (err) {
+        this.showToast(`加载透视分析失败: ${err.message}`);
+      } finally {
+        this.insightsLoading = false;
+      }
+    },
+
+    selectedLensTodo() {
+      const todos = this.paperInsights?.rebuttal_lens?.todos || [];
+      return todos.find((t) => t.id === this.insightsSelectedTodoId) || null;
+    },
+
     async renderCurrentView(preserveScroll) {
+      if (this.activeDocTarget.type === "main" && !this.isPdfViewMode()) {
+        return;
+      }
       const stage = document.getElementById("pdf-stage");
       const maxScroll = stage ? Math.max(1, stage.scrollHeight - stage.clientHeight) : 1;
       const savedRatio = preserveScroll && stage ? stage.scrollTop / maxScroll : 0;
