@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import urllib.request
 from pathlib import Path
 
@@ -263,5 +264,141 @@ def test_http_diff_hunks_paper_exports_and_mcp_linkage(tmp_path: Path, monkeypat
         app.save_dialog_fn = lambda **kwargs: None
         cancel_res = _req("POST", "/api/pdf/export", {"manuscript": "link_demo", "kind": "clean_pdf", "pick_save_path": True})
         assert cancel_res == {"cancelled": True}
+    finally:
+        app.stop()
+
+
+def test_mcp_link_review_diff_hunks_multi_hunk_and_refresh(tmp_path: Path) -> None:
+    paper = tmp_path / "manuscripts" / "auto_link_demo"
+    paper.mkdir(parents=True)
+    main_tex = paper / "main.tex"
+    main_tex.write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Introduction}\n"
+        "Original baseline framing.\n"
+        "\\section{Method}\n"
+        "Original gating rule.\n"
+        "\\section{Experiments}\n"
+        "Original accuracy is 85.\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "v1"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "tag", "v1"], cwd=tmp_path, check=True)
+
+    # First edit pass spanning Introduction & Method (for R1-C1)
+    main_tex.write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\section{Introduction}\n"
+        "Original baseline framing. Clarified convergence motivation per reviewer feedback.\n"
+        "\\section{Method}\n"
+        "Enhanced gating rule with explicit temperature schedule.\n"
+        "\\section{Experiments}\n"
+        "Original accuracy is 85.\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(tmp_path / "cfg_autolink.json")
+    app = SidecarApp(config=cfg, initial_workspace=str(tmp_path), enable_watchers=False)
+    app.todo_mgr.set_preferences(paper, active_baseline={"type": "git", "ref": "v1"}, engine="pdflatex")
+    app.todo_mgr.add_item(paper, {"id": "R1-C1", "reviewer": "Reviewer #1", "summary": "Clarify motivation & gating", "status": "pending"})
+    app.todo_mgr.add_item(paper, {"id": "R2-C1", "reviewer": "Reviewer #2", "summary": "Add extra experiment numbers", "status": "pending"})
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _rpc(method: str, params: dict) -> dict:
+        req = urllib.request.Request(
+            f"{base}/mcp",
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))["result"]
+
+    try:
+        # 1. Single-todo auto_link_orphans with refresh_diff=True (no LaTeX PDF compile needed!)
+        r1 = _rpc(
+            "tools/call",
+            {
+                "name": "link_review_diff_hunks",
+                "arguments": {
+                    "manuscript": "auto_link_demo",
+                    "refresh_diff": True,
+                    "todo_id": "R1-C1",
+                    "auto_link_orphans": True,
+                    "status": "agent_done",
+                    "response_draft": "Updated Introduction and Method.",
+                },
+            },
+        )
+        assert r1.get("isError") is False
+        p1 = json.loads(r1["content"][0]["text"])
+        assert p1["diff_refreshed"] is True
+        r1_hunks = p1["updated_todos"][0]["linked_hunks"]
+        assert len(r1_hunks) >= 2
+        assert p1["linkage"]["summary"]["orphan_hunks"] == 0
+
+        # 2. Second edit pass modifies Experiments (for R2-C1), test section_filter + batch merge + invalid hunk reporting
+        main_tex.write_text(
+            main_tex.read_text(encoding="utf-8").replace(
+                "Original accuracy is 85.",
+                "Updated accuracy is 92.4 across all five seeds.",
+            ),
+            encoding="utf-8",
+        )
+        r2 = _rpc(
+            "tools/call",
+            {
+                "name": "link_review_diff_hunks",
+                "arguments": {
+                    "manuscript": "auto_link_demo",
+                    "refresh_diff": True,
+                    "links": [
+                        {
+                            "todo_id": "R2-C1",
+                            "section_filter": "Experiments",
+                            "query": "92.4",
+                            "status": "agent_done",
+                        },
+                        {
+                            "todo_id": "R1-C1",
+                            "hunk_ids": ["H999"],
+                            "mode": "merge",
+                        },
+                    ],
+                },
+            },
+        )
+        assert r2.get("isError") is False
+        p2 = json.loads(r2["content"][0]["text"])
+        assert "H999" in p2["invalid_hunk_ids"]
+        r2_entry = next(u for u in p2["updated_todos"] if u["todo_id"] == "R2-C1")
+        assert len(r2_entry["linked_hunks"]) >= 1
+        r1_entry = next(u for u in p2["updated_todos"] if u["todo_id"] == "R1-C1")
+        assert r1_entry["linked_hunks"] == r1_hunks  # merge preserved prior links without adding H999
+
+        # 3. Verify mode="remove" cleanly unbinds specific hunk(s)
+        r3 = _rpc(
+            "tools/call",
+            {
+                "name": "link_review_diff_hunks",
+                "arguments": {
+                    "manuscript": "auto_link_demo",
+                    "refresh_diff": False,
+                    "todo_id": "R2-C1",
+                    "hunk_ids": r2_entry["linked_hunks"],
+                    "mode": "remove",
+                },
+            },
+        )
+        p3 = json.loads(r3["content"][0]["text"])
+        assert p3["updated_todos"][0]["linked_hunks"] == []
     finally:
         app.stop()

@@ -171,5 +171,70 @@ def test_bilingual_mcp_delegation_stale_detection_and_insights(tmp_path: Path) -
         claims = {c["id"]: c for c in insights["claim_matrix"]}
         assert claims["C1"]["health"] == "green"
         assert claims["C2"]["health"] == "red"
+
+        # 5. Offline KaTeX font/CSS static serving with proper MIME types
+        with urllib.request.urlopen(f"{base}/vendor/katex/katex.min.css", timeout=5) as css_resp:
+            assert css_resp.status == 200
+            assert "text/css" in (css_resp.headers.get("Content-Type") or "")
+        with urllib.request.urlopen(f"{base}/vendor/katex/fonts/KaTeX_Main-Regular.woff2", timeout=5) as font_resp:
+            assert font_resp.status == 200
+            assert "font/woff2" in (font_resp.headers.get("Content-Type") or "")
+            assert len(font_resp.read(16)) == 16
     finally:
         app.stop()
+
+
+def test_offline_katex_and_academic_renderer_js() -> None:
+    import shutil
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+    katex_dir = repo_root / "web" / "vendor" / "katex"
+    assert (katex_dir / "katex.min.js").is_file()
+    assert (katex_dir / "katex.min.css").is_file()
+    assert (katex_dir / "fonts" / "KaTeX_Main-Regular.woff2").is_file()
+
+    node_bin = shutil.which("node")
+    assert node_bin, "Node.js is required to test web/academic_render.js"
+
+    script = r"""
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const katex = require('./web/vendor/katex/katex.min.js');
+const { renderAcademicText } = await import(pathToFileURL('./web/academic_render.js').href);
+
+const sample = [
+  'The **adaptive** loss \\cite{smith2025} and Eq. \\eqref{eq:1} satisfy $L_i = \\alpha \\bm{x}_i^2$:',
+  '\\begin{equation}',
+  '\\mathcal{L} = \\sum_{i=1}^{N} \\frac{\\exp(s_i)}{Z} \\label{eq:1}',
+  '\\end{equation}',
+  '\\begin{align*}',
+  'a &= b + c \\\\',
+  'd &= e + f',
+  '\\end{align*}',
+  '- item one with <script>alert(1)</script> and $100 to $200 currency',
+].join('\n');
+
+const html = renderAcademicText(sample, { mode: 'en', kind: 'paragraph', katex });
+assert.match(html, /class="katex"/);
+assert.match(html, /class="acad-math-block"/);
+assert.match(html, /class="acad-cite"/);
+assert.match(html, /class="acad-ref"/);
+assert.match(html, /<strong>adaptive<\/strong>/);
+assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+assert.doesNotMatch(html, /<script>/);
+assert.match(html, /\$100 to \$200/);
+console.log('ACADEMIC_RENDER_OK');
+"""
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, f"Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "ACADEMIC_RENDER_OK" in proc.stdout

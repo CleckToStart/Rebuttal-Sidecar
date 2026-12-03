@@ -84,6 +84,9 @@ MIME_OVERRIDES = {
     ".svg": "image/svg+xml",
     ".wasm": "application/wasm",
     ".pdf": "application/pdf",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
 }
 
 

@@ -77,7 +77,7 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
 
         _, tools_res = _rpc(base, 3, "tools/list")
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert len(tool_names) == 20
+        assert len(tool_names) == 21
         assert {
             "get_sidecar_status",
             "read_research_doc",
@@ -85,6 +85,7 @@ def test_mcp_protocol_and_all_workbench_tools(tmp_path: Path, monkeypatch) -> No
             "get_bilingual_segments",
             "save_bilingual_translation",
             "upsert_review_todo",
+            "link_review_diff_hunks",
             "save_patent_markdown",
             "patent_feedback_manage",
         } <= tool_names
@@ -291,7 +292,7 @@ def test_mcp_stdio_standalone_and_live_proxy(tmp_path: Path) -> None:
         assert len(lines) == 3
         r_init, r_list, r_open = (json.loads(line) for line in lines)
         assert r_init["result"]["serverInfo"]["name"] == "rebuttal-sidecar"
-        assert len(r_list["result"]["tools"]) == 20
+        assert len(r_list["result"]["tools"]) == 21
         open_data = json.loads(r_open["result"]["content"][0]["text"])
         assert open_data["kind"] == "patent"
         proc.wait(timeout=10)

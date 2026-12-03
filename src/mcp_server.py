@@ -15,7 +15,7 @@ from typing import Any, Callable
 from config import APP_VERSION
 from bilingual_manager import load_bilingual_state, save_bilingual_translations
 from demo_workspace import ensure_demo_workspace
-from diff_engine import extract_diff_hunks, get_manuscript_diff_tex_path
+from diff_engine import extract_diff_hunks, get_manuscript_diff_tex_path, refresh_diff_tex_only
 from docx_engine import export_markdown_to_docx
 from patent_manager import ensure_demo_patent
 from patent_timeline import collect_all_patent_alerts
@@ -297,6 +297,48 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "link_review_diff_hunks",
+        "description": "Bind one or multiple latexdiff revision hunks (H1, H2, ...) to reviewer Todo item(s) in a single atomic call. Optionally refreshes diff.tex against the active baseline first, supports multi-todo batch links, auto-linking newly created orphan hunks after an edit, or filtering hunks by section/text query.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "refresh_diff": _bool_prop("When true (default), regenerate diff.tex against active_baseline before resolving hunks so latest disk edits are visible immediately."),
+                "todo_id": _str_prop("Single-todo shortcut: target Todo ID (e.g. 'R1-C1'). Omit when passing batch 'links'."),
+                "hunk_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Explicit diff hunk IDs (e.g. ['H1', 'H3', 'H4']) to bind to 'todo_id'.",
+                },
+                "auto_link_orphans": _bool_prop("Single-todo shortcut: when true, automatically bind all unlinked (orphan) diff hunks matching optional filters."),
+                "section_filter": _str_prop("Optional case-insensitive substring filter on hunk section (e.g. 'Experiments')."),
+                "query": _str_prop("Optional case-insensitive substring filter across hunk added/deleted/section text."),
+                "mode": _str_prop("How to update linked_hunks.", enum=["merge", "replace", "remove"]),
+                "status": _str_prop("Optional new status for 'todo_id'.", enum=["pending", "agent_done", "verified"]),
+                "response_draft": _str_prop("Optional updated rebuttal response draft for 'todo_id'."),
+                "target_location": _str_prop("Optional updated target_location for 'todo_id'."),
+                "links": {
+                    "type": "array",
+                    "description": "Batch list of linkage operations for multi-comment revision passes.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "todo_id": {"type": "string"},
+                            "hunk_ids": {"type": "array", "items": {"type": "string"}},
+                            "auto_link_orphans": {"type": "boolean"},
+                            "section_filter": {"type": "string"},
+                            "query": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["merge", "replace", "remove"]},
+                            "status": {"type": "string", "enum": ["pending", "agent_done", "verified"]},
+                            "response_draft": {"type": "string"},
+                            "target_location": {"type": "string"},
+                        },
+                        "required": ["todo_id"],
+                    },
+                },
+            }
+        ),
+    },
+    {
         "name": "export_rebuttal_letter",
         "description": "Export the structured reviewer response letter draft in Markdown or LaTeX format.",
         "inputSchema": _obj_schema(
@@ -486,6 +528,7 @@ PAPER_TOOL_NAMES = {
     "list_review_todos",
     "upsert_review_todo",
     "delete_review_todo",
+    "link_review_diff_hunks",
     "export_rebuttal_letter",
     "trigger_latex_compile",
     "read_research_doc",
@@ -567,7 +610,10 @@ class McpServer:
                 "academic writing & appendix hygiene, dual-track pre-submission review, and peer-review rebuttal) are "
                 "bundled as MCP prompts (prompts/list, prompts/get) and Markdown resources (sidecar://skills/<name>). "
                 "Fetch the relevant skill instructions before planning or modifying paper docs, manuscripts, or rebuttals. "
-                "For bilingual EN->ZH manuscript translation, call get_bilingual_segments then save_bilingual_translation."
+                "For bilingual EN->ZH manuscript translation, call get_bilingual_segments then save_bilingual_translation. "
+                "IMPORTANT: Whenever you edit manuscript .tex files to address reviewer comments, immediately call "
+                "link_review_diff_hunks (with refresh_diff=true and auto_link_orphans=true or explicit links/hunk_ids) "
+                "so every newly introduced revision across sections is automatically bound to its reviewer Todo item(s)."
             )
         if self._module_enabled("patent"):
             parts.append(
@@ -751,6 +797,7 @@ class McpServer:
             "list_review_todos": self._tool_list_review_todos,
             "upsert_review_todo": self._tool_upsert_review_todo,
             "delete_review_todo": self._tool_delete_review_todo,
+            "link_review_diff_hunks": self._tool_link_review_diff_hunks,
             "export_rebuttal_letter": self._tool_export_rebuttal_letter,
             "trigger_latex_compile": self._tool_trigger_latex_compile,
             "read_research_doc": self._tool_read_research_doc,
@@ -1001,6 +1048,159 @@ class McpServer:
         updated = self.app.todo_mgr.delete_item(mdir, item_id)
         self.app.broker.publish("TODO_UPDATED", updated)
         return {"deleted": item_id, "doc": updated}
+
+    def _tool_link_review_diff_hunks(self, args: dict[str, Any]) -> dict:
+        name, mdir = self._resolve_manuscript(args)
+        doc = self.app.todo_mgr.load(mdir)
+        items_by_id = {item["id"]: item for item in doc.get("items", []) if item.get("id")}
+
+        raw_links = args.get("links")
+        if isinstance(raw_links, list) and raw_links:
+            ops = [op for op in raw_links if isinstance(op, dict)]
+        elif str(args.get("todo_id") or "").strip():
+            ops = [
+                {
+                    k: args[k]
+                    for k in (
+                        "todo_id",
+                        "hunk_ids",
+                        "auto_link_orphans",
+                        "section_filter",
+                        "query",
+                        "mode",
+                        "status",
+                        "response_draft",
+                        "target_location",
+                    )
+                    if k in args
+                }
+            ]
+        else:
+            raise ValueError("Provide either 'todo_id' or a non-empty 'links' batch list.")
+
+        if not ops:
+            raise ValueError("No valid linkage operations provided.")
+
+        diff_refreshed = False
+        refresh_diff = bool(args.get("refresh_diff", True))
+        if refresh_diff and self.app.workspace is not None and doc.get("active_baseline"):
+            diff_tex = refresh_diff_tex_only(
+                self.app.workspace,
+                name,
+                doc["active_baseline"],
+                compiler_settings=self.app.config.compiler,
+            )
+            diff_refreshed = True
+        else:
+            diff_tex = get_manuscript_diff_tex_path(self.app.workspace, name) if self.app.workspace else None
+
+        hunks = extract_diff_hunks(diff_tex) if diff_tex and diff_tex.is_file() else []
+        valid_hunk_ids = [str(h["id"]) for h in hunks if h.get("id")]
+        valid_hunk_set = set(valid_hunk_ids)
+        initial_linkage = compute_rebuttal_linkage(doc.get("items", []), hunks)
+        claimed_hunks: set[str] = set(initial_linkage["hunk_to_todos"].keys())
+
+        invalid_hunk_ids: list[str] = []
+        updated_todos: list[dict[str, Any]] = []
+
+        for op in ops:
+            todo_id = str(op.get("todo_id") or "").strip()
+            if not todo_id or todo_id not in items_by_id:
+                raise ValueError(f"Todo item not found: {todo_id}")
+
+            mode = str(op.get("mode") or "merge").strip().lower()
+            if mode not in ("merge", "replace", "remove"):
+                mode = "merge"
+            sec_filter = str(op.get("section_filter") or "").strip().lower()
+            query_text = str(op.get("query") or "").strip().lower()
+            auto_orphans = bool(op.get("auto_link_orphans", False))
+            explicit_raw = op.get("hunk_ids")
+            explicit_list = [str(x).strip() for x in explicit_raw] if isinstance(explicit_raw, list) else []
+
+            matched: list[str] = []
+            for hid in explicit_list:
+                if not hid:
+                    continue
+                if valid_hunk_set and hid not in valid_hunk_set:
+                    if hid not in invalid_hunk_ids:
+                        invalid_hunk_ids.append(hid)
+                    continue
+                if hid not in matched:
+                    matched.append(hid)
+
+            if auto_orphans or ((sec_filter or query_text) and not explicit_list):
+                for h in hunks:
+                    hid = str(h.get("id") or "")
+                    if not hid or hid in matched:
+                        continue
+                    if auto_orphans and hid in claimed_hunks:
+                        continue
+                    if sec_filter and sec_filter not in str(h.get("section") or "").lower():
+                        continue
+                    if query_text:
+                        haystack = "\n".join(
+                            [
+                                str(h.get("section") or ""),
+                                str(h.get("added") or ""),
+                                str(h.get("deleted") or ""),
+                            ]
+                        ).lower()
+                        if query_text not in haystack:
+                            continue
+                    matched.append(hid)
+
+            item = items_by_id[todo_id]
+            current_links = list(item.get("linked_hunks") or [])
+            if mode == "replace":
+                new_links = list(dict.fromkeys(matched))
+            elif mode == "remove":
+                remove_set = set(matched)
+                new_links = [hid for hid in current_links if hid not in remove_set]
+            else:
+                new_links = list(dict.fromkeys([*current_links, *matched]))
+
+            patch: dict[str, Any] = {"linked_hunks": new_links}
+            if op.get("status") in ("pending", "agent_done", "verified"):
+                patch["status"] = op["status"]
+            if op.get("response_draft") is not None:
+                patch["response_draft"] = str(op["response_draft"])
+            if op.get("target_location") is not None:
+                patch["target_location"] = str(op["target_location"])
+
+            updated_doc = self.app.todo_mgr.update_item(mdir, todo_id, patch)
+            items_by_id = {it["id"]: it for it in updated_doc.get("items", []) if it.get("id")}
+            doc = updated_doc
+            if mode == "remove":
+                recomputed = compute_rebuttal_linkage(updated_doc.get("items", []), hunks)
+                claimed_hunks = set(recomputed["hunk_to_todos"].keys())
+            else:
+                claimed_hunks.update(new_links)
+            updated_todos.append(
+                {
+                    "todo_id": todo_id,
+                    "matched_hunks": matched,
+                    "linked_hunks": new_links,
+                    "status": items_by_id[todo_id]["status"],
+                }
+            )
+
+        final_doc = self.app.todo_mgr.load(mdir)
+        final_linkage = compute_rebuttal_linkage(final_doc.get("items", []), hunks)
+        self.app.broker.publish("TODO_UPDATED", final_doc)
+        if diff_refreshed:
+            self.app.broker.publish("DIFF_HUNKS_UPDATED", {"manuscript": name})
+
+        return {
+            "manuscript": name,
+            "diff_refreshed": diff_refreshed,
+            "updated_todos": updated_todos,
+            "invalid_hunk_ids": invalid_hunk_ids,
+            "diff_hunks": [
+                {k: v for k, v in h.items() if k not in ("span_start", "span_end", "in_math")}
+                for h in hunks
+            ],
+            "linkage": final_linkage,
+        }
 
     def _tool_export_rebuttal_letter(self, args: dict[str, Any]) -> dict:
         name, mdir = self._resolve_manuscript(args)

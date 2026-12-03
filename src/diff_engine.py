@@ -1486,3 +1486,49 @@ def build_annotated_diff_pdf(
     resolved_engine = engine if engine in ("xelatex", "pdflatex", "lualatex") else detect_tex_engine(annotated)
     tagged_pdf = compile_tex_file(tagged_tex, resolved_engine, compiler_settings)
     return tagged_pdf, tagged_tex
+
+
+def refresh_diff_tex_only(
+    ws: WorkspacePaths,
+    manuscript_name: str,
+    baseline: dict,
+    compiler_settings: dict | None = None,
+) -> Path:
+    """Quickly regenerate sandbox build_diff/diff.tex against baseline without running full LaTeX PDF compile."""
+    if not baseline or baseline.get("type") not in ("git", "archive") or not baseline.get("ref"):
+        raise ValueError("当前未设置有效的历史对比基准 (Git/Archive baseline)，无法刷新 diff.tex。")
+    manuscript_dir = (ws.manuscripts_dir / manuscript_name).resolve()
+    if not manuscript_dir.is_dir() or manuscript_dir.parent != ws.manuscripts_dir.resolve():
+        raise FileNotFoundError(f"Manuscript not found: {manuscript_name}")
+    entry_tex = find_entry_tex(manuscript_dir)
+    if not entry_tex:
+        raise FileNotFoundError(f"No \\documentclass entry file found in {manuscript_name}.")
+
+    settings = {**DEFAULT_COMPILER_SETTINGS, **(compiler_settings or {})}
+    root = _sandbox_root(ws, manuscript_name)
+    old_dir = root / "old"
+    new_dir = root / "new"
+    build_diff = root / "build_diff"
+    root.mkdir(parents=True, exist_ok=True)
+    old_dir.mkdir(parents=True, exist_ok=True)
+    new_dir.mkdir(parents=True, exist_ok=True)
+    build_diff.mkdir(parents=True, exist_ok=True)
+
+    flat_new_text = flatten_tex(entry_tex, manuscript_dir)
+    flat_new = new_dir / "flat_new.tex"
+    flat_new.write_text(flat_new_text, encoding="utf-8")
+
+    flat_old = extract_baseline(ws, manuscript_name, baseline, old_dir)
+    diff_tex = build_diff / "diff.tex"
+    generate_latexdiff(flat_old, flat_new, diff_tex, settings)
+
+    meta = _load_compile_meta(root)
+    meta.update(
+        {
+            "manuscript": manuscript_name,
+            "baseline": baseline,
+            "diff_tex": str(diff_tex),
+        }
+    )
+    _save_compile_meta(root, meta)
+    return diff_tex

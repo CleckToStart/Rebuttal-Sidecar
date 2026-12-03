@@ -64,6 +64,7 @@ Before finalizing any rebuttal package, audit bidirectional traceability between
 This skill runs **100% standalone** via `.rebuttal_todo.json`, `git diff` / `latexdiff`, and Markdown/LaTeX files. When `rebuttal-sidecar` MCP is connected, you unlock full native desktop synchronization:
 
 1. Inspect state with `list_paper_manuscripts` and `list_review_todos(include_hunks=true)`.
-2. Sync atomic items via `upsert_review_todo` / `delete_review_todo`, tagging each summary/draft clearly with `[Main]` (`Core-Contribution`) or `[Appendix]` (`Appendix-Detail`) and binding diff hunk IDs (`linked_hunks=["H1", "H3"]`) so rebuttal drafting prioritizes core defenses while tracking minor appendix patches via `latexdiff`.
-3. Run sandboxed compilation (`trigger_latex_compile`) so Diff PDF, Clean PDF, and `[R1-C1]` margin-tagged marked manuscript stay cleanly updated without touching repo files.
-4. Generate linked Markdown/LaTeX point-to-point letters via `export_rebuttal_letter(include_diff_refs=true)` and sync overarching takeaways to `save_research_doc`.
+2. Sync atomic items via `upsert_review_todo` / `delete_review_todo`, tagging each summary/draft clearly with `[Main]` (`Core-Contribution`) or `[Appendix]` (`Appendix-Detail`).
+3. **Auto-link multi-hunk manuscript edits immediately after editing `.tex` files**: call `link_review_diff_hunks(refresh_diff=true, todo_id="R1-C1", auto_link_orphans=true, status="agent_done")` for a single-comment pass, or `link_review_diff_hunks(refresh_diff=true, links=[...])` for multi-comment edits so every modified section hunk (`H1, H2, ...`) binds directly to its reviewer Todo(s).
+4. Run sandboxed compilation (`trigger_latex_compile`) so Diff PDF, Clean PDF, and `[R1-C1]` margin-tagged marked manuscript stay cleanly updated without touching repo files.
+5. Generate linked Markdown/LaTeX point-to-point letters via `export_rebuttal_letter(include_diff_refs=true)` and sync overarching takeaways to `save_research_doc`.

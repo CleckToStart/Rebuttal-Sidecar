@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rebuttal Sidecar</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
   <link rel="stylesheet" href="/styles.css" />
+  <script defer src="/vendor/katex/katex.min.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body x-data="sidecarApp" x-cloak :class="{ 'desktop-frameless': isDesktopShell, 'is-maximized': isWindowMaximized }">
@@ -735,18 +737,18 @@
                 </div>
 
                 <div class="viewer-controls" x-show="(activeDocTarget.type === 'main' && isPdfViewMode()) || (activeDocTarget.type === 'companion' && companionViewMode === 'pdf')">
-                  <button class="btn btn-soft btn-sm" @click="stepPage(-1)" :disabled="currentPage <= 1">‹</button>
+                  <button class="btn btn-soft btn-sm" @click="stepPage(-1)" :disabled="currentPage <= 1" title="上一页">‹</button>
                   <span class="page-indicator" x-text="totalPages ? (currentPage + ' / ' + totalPages) : '- / -'"></span>
-                  <button class="btn btn-soft btn-sm" @click="stepPage(1)" :disabled="currentPage >= totalPages">›</button>
+                  <button class="btn btn-soft btn-sm" @click="stepPage(1)" :disabled="currentPage >= totalPages" title="下一页">›</button>
                   <span class="divider"></span>
-                  <button class="btn btn-soft btn-sm" @click="adjustZoom(-0.15)">-</button>
-                  <span class="zoom-indicator" x-text="Math.round(zoomScale * 100) + '%'"></span>
-                  <button class="btn btn-soft btn-sm" @click="adjustZoom(0.15)">+</button>
-                  <button class="btn btn-soft btn-sm" @click="resetZoom()">100%</button>
+                  <button class="btn btn-soft btn-sm" @click="adjustZoom(-0.15)" title="缩小 (Ctrl+滚轮)">-</button>
+                  <button class="btn btn-soft btn-sm zoom-indicator" style="min-width:52px;" @click="resetZoom()" title="点击重置为 100%" x-text="Math.round(zoomScale * 100) + '%'"></button>
+                  <button class="btn btn-soft btn-sm" @click="adjustZoom(0.15)" title="放大 (Ctrl+滚轮)">+</button>
+                  <button class="btn btn-sm" :class="autoFitPdf ? 'btn-indigo' : 'btn-soft'" @click="toggleAutoFitPdf()" title="自动填满当前视图可用宽度（收起侧边栏或看板时自动扩展）">适配宽度</button>
                 </div>
               </div>
 
-              <div class="pdf-stage" id="pdf-stage" @scroll.passive="onPdfScroll()">
+              <div class="pdf-stage" id="pdf-stage" @scroll.passive="onPdfScroll()" @wheel="onPdfWheel($event)">
                 <div class="compiling-banner" x-show="isCompiling()">
                   <span class="spinner"></span>
                   <span>正在沙盒中执行 LaTeX 编译，请稍候...</span>
@@ -800,6 +802,10 @@
                             </div>
                           </div>
                           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                            <div class="tabs-pill">
+                              <button type="button" class="tab-pill" :class="{ active: bilingualRenderMode === 'rich' }" @click="bilingualRenderMode = 'rich'" title="Typora 风格学术排版与 KaTeX 数学公式渲染">排版预览</button>
+                              <button type="button" class="tab-pill" :class="{ active: bilingualRenderMode === 'raw' }" @click="bilingualRenderMode = 'raw'" title="显示原始 LaTeX 文本块">原始源码</button>
+                            </div>
                             <button type="button" class="btn btn-mint btn-sm" @click="copyBilingualPrompt()" x-text="aiCopyTag === 'bilingual' ? '✓ 已复制翻译指令' : '✨ 复制 AI 翻译指令 (MCP)'"></button>
                             <button type="button" class="btn btn-soft btn-sm" @click="loadBilingualState()" :disabled="bilingualLoading">刷新</button>
                             <button type="button" class="btn btn-indigo btn-sm" @click="exportBilingualFile('zh_only')">导出中文稿 (.md)</button>
@@ -817,14 +823,19 @@
 
                         <div class="bilingual-rows" x-show="!bilingualLoading && filteredBilingualSegments().length > 0">
                           <template x-for="seg in filteredBilingualSegments()" :key="seg.id">
-                            <div class="bilingual-row" :class="'status-' + seg.status">
+                            <div class="bilingual-row" :class="['status-' + seg.status, 'kind-' + (seg.kind || 'paragraph')]">
                               <div class="bilingual-cell en-cell">
                                 <div class="bilingual-cell-head">
                                   <code x-text="seg.id"></code>
                                   <span class="role-chip" x-text="seg.section"></span>
                                   <span class="role-chip" x-text="seg.zone === 'appendix' ? '附录' : '正文'"></span>
                                 </div>
-                                <div class="bilingual-en-text" x-text="seg.en_text"></div>
+                                <template x-if="bilingualRenderMode === 'rich'">
+                                  <div class="bilingual-en-text acad-render-host" x-html="renderBilingualHtml(seg.en_text, 'en', seg.kind)"></div>
+                                </template>
+                                <template x-if="bilingualRenderMode !== 'rich'">
+                                  <div class="bilingual-en-text bilingual-raw-text" x-text="seg.en_text"></div>
+                                </template>
                               </div>
                               <div class="bilingual-cell zh-cell">
                                 <div class="bilingual-cell-head">
@@ -836,11 +847,22 @@
                                   <button type="button" class="link-btn" @click="toggleBilingualEdit(seg)" x-text="bilingualEditId === seg.id ? '取消' : '编辑'"></button>
                                 </div>
                                 <template x-if="bilingualEditId !== seg.id">
-                                  <div class="bilingual-zh-text" :class="{ muted: !seg.zh_text }" x-text="seg.zh_text || '尚未翻译 — 可点击右上「复制 AI 翻译指令」由 MCP Agent 自动生成并实时回写。'"></div>
+                                  <div>
+                                    <template x-if="bilingualRenderMode === 'rich' && seg.zh_text">
+                                      <div class="bilingual-zh-text acad-render-host" x-html="renderBilingualHtml(seg.zh_text, 'zh', seg.kind)"></div>
+                                    </template>
+                                    <template x-if="bilingualRenderMode !== 'rich' || !seg.zh_text">
+                                      <div class="bilingual-zh-text" :class="{ muted: !seg.zh_text, 'bilingual-raw-text': bilingualRenderMode !== 'rich' }" x-text="seg.zh_text || '尚未翻译 — 可点击右上「复制 AI 翻译指令」由 MCP Agent 自动生成并实时回写。'"></div>
+                                    </template>
+                                  </div>
                                 </template>
                                 <template x-if="bilingualEditId === seg.id">
                                   <div style="display:flex;flex-direction:column;gap:6px;">
-                                    <textarea class="code-textarea" rows="3" x-model="bilingualEditDraft"></textarea>
+                                    <textarea class="code-textarea" rows="3" x-model="bilingualEditDraft" placeholder="支持 Typora 语法（**加粗**、列表、`代码`）与 $...$ / $$...$$ 数学公式"></textarea>
+                                    <div class="bilingual-live-preview" x-show="bilingualEditDraft.trim()">
+                                      <div class="bilingual-live-label">实时公式排版预览</div>
+                                      <div class="bilingual-zh-text acad-render-host" x-html="renderBilingualHtml(bilingualEditDraft, 'zh', seg.kind)"></div>
+                                    </div>
                                     <div style="display:flex;justify-content:flex-end;gap:6px;">
                                       <button type="button" class="btn btn-indigo btn-sm" @click="saveSingleBilingualSegment(seg.id)">保存并更新中文稿</button>
                                     </div>
