@@ -35,6 +35,17 @@ Never treat a multi-part reviewer paragraph as a single checkbox. Split every re
 - **No defensive escalation**: Acknowledge valid gaps directly, lead with the concrete fix or empirical finding, and quote the exact modified location so reviewers do not have to hunt.
 - **Keep ledger synced**: Update `docs/claims_ledger.md` and `docs/todo.md` whenever revision experiments add new results or narrow claims.
 
+## Handling Appendix-Heavy / AI-Assisted Review Criticisms
+
+Peer reviews increasingly include LLM-assisted weaknesses drawn from deep in the appendix (implementation/notation mismatches, requests for extra statistical tests on secondary tables, or peripheral confounds). Apply a **Fix-and-Recenter** strategy:
+
+1. **Tag Each Weakness by Scope**:
+   - Classify every reviewer comment as `Core-Contribution` (`[Main]` — framing, core method, primary empirical claims) or `Appendix-Detail` (`[Appendix]` — supplementary tables, deep-appendix proofs, or minor statistical requests).
+2. **Fix Fast to Neutralize "Unpolished" Impressions**:
+   - For valid `Appendix-Detail` catches (e.g., symbolic vs. hardcoded hyperparameter mismatch, missing seed variance/CI, unclear secondary ablation setup), patch them cleanly in the revision and acknowledge concisely without over-apologizing.
+3. **Recenter the Narrative**:
+   - Prevent the rebuttal from derailing into endless peripheral experiments. After addressing concrete appendix details, explicitly connect the response back to why the main body's core contribution and primary conclusions remain intact.
+
 ### 3. Diff-Linkage & Traceability Audit
 
 Before finalizing any rebuttal package, audit bidirectional traceability between **Revisions** and **Response Claims**:
@@ -53,6 +64,6 @@ Before finalizing any rebuttal package, audit bidirectional traceability between
 This skill runs **100% standalone** via `.rebuttal_todo.json`, `git diff` / `latexdiff`, and Markdown/LaTeX files. When `rebuttal-sidecar` MCP is connected, you unlock full native desktop synchronization:
 
 1. Inspect state with `list_paper_manuscripts` and `list_review_todos(include_hunks=true)`.
-2. Sync atomic items and bind diff hunk IDs (`linked_hunks=["H1", "H3"]`) via `upsert_review_todo` / `delete_review_todo`.
+2. Sync atomic items via `upsert_review_todo` / `delete_review_todo`, tagging each summary/draft clearly with `[Main]` (`Core-Contribution`) or `[Appendix]` (`Appendix-Detail`) and binding diff hunk IDs (`linked_hunks=["H1", "H3"]`) so rebuttal drafting prioritizes core defenses while tracking minor appendix patches via `latexdiff`.
 3. Run sandboxed compilation (`trigger_latex_compile`) so Diff PDF, Clean PDF, and `[R1-C1]` margin-tagged marked manuscript stay cleanly updated without touching repo files.
 4. Generate linked Markdown/LaTeX point-to-point letters via `export_rebuttal_letter(include_diff_refs=true)` and sync overarching takeaways to `save_research_doc`.

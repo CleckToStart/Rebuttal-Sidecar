@@ -57,6 +57,16 @@ def test_skill_package_follows_agent_skills_standard() -> None:
     ):
         assert (docs_skill_dir / rel).is_file(), f"Missing skill asset: {rel}"
 
+    assert "Appendix Hygiene & Main-Appendix Alignment" in (
+        skills_root / "academic-paper-writing" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "Dual-Track Pre-Submission AI Review" in (
+        skills_root / "paper-review-and-integrity" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "Handling Appendix-Heavy / AI-Assisted Review Criticisms" in (
+        skills_root / "paper-rebuttal-workflow" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
 
 def test_scan_workspace_ignores_latex_templates_and_detects_research_docs(tmp_path: Path) -> None:
     docs_dir = tmp_path / "docs"

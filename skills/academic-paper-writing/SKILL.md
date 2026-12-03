@@ -62,6 +62,18 @@ Never start with "In recent years, deep learning has developed rapidly." Build a
 4. **Calibrate Certainty**: Replace both hype (*"proves conclusively forever"*) and weak double-hedging (*"tends to possibly suggest that it might"*) with evidence-matched verbs (*"demonstrates under X"*, *"indicates"*, *"reduces Y by Z%"*).
 5. **Immutable Facts**: Preserve all equations, citations, sample sizes, units, experimental conditions, and negative findings verbatim.
 
+## Appendix Hygiene & Main-Appendix Alignment (Anti-Appendix-Bias Rule)
+
+Modern LLM reviewers (and LLM-assisted human reviewers) weigh every page equally and draw >50% of their weaknesses from the appendix, whereas human reviewers penalize main bodies that hide core intuition or key procedures in supplementary sections. Detailed appendices remain vital for reproducibility—apply these hygiene rules rather than deleting supporting evidence:
+
+1. **Keep the Main Body Self-Contained (For Human Reviewers)**:
+   - Core motivation, mechanism intuition, key algorithm/testing flow, and main conclusions **MUST** stand on their own without forcing readers into the appendix.
+   - Reserve the appendix strictly for full proofs, exhaustive hyperparameter tables, auxiliary ablations, and qualitative case studies.
+2. **Enforce Strict Main-Appendix Consistency (For AI Reviewers)**:
+   - Cross-check all equations, loss weights, notation, dataset splits, and metric definitions between the main body and every appendix subsection. Even subtle mismatches (e.g., symbolic weight `T` in a main equation vs. hardcoded `1.0` in Appendix B) are prime triggers for automated audit-style rejections.
+3. **Defend Every Appendix Experiment**:
+   - Do not dump raw, unpolished drafts into the appendix. Include variance, random seeds, or confidence intervals for quantitative appendix tables where feasible, or explicitly label secondary subsections as *exploratory/illustrative* so reviewers do not grade them as primary claims.
+
 ## Submission Layout & Companions
 
 Keep all `.tex` / `.bib` / `.cls` / `.bst` sources flat inside `docs/manuscripts/<JournalAbbr>_manuscript/`. When preparing journal companions alongside `main.tex`:
@@ -74,6 +86,6 @@ Keep all `.tex` / `.bib` / `.cls` / `.bst` sources flat inside `docs/manuscripts
 
 This skill works **100% standalone** editing local `.tex` files directly. If `rebuttal-sidecar` MCP is connected:
 
-- Call `read_research_doc` (`key="claims_ledger"` and `"master_design"`) before drafting to anchor every section directly in verified claims.
+- Call `read_research_doc` (`key="claims_ledger"` and `"master_design"`) before drafting, and cross-check appendix parameter/result tables against `docs/claims_ledger.md` and `docs/manuscripts/<JournalAbbr>_manuscript/datas/README.md` before freezing the submission PDF.
 - Call `list_paper_manuscripts` to inspect discovered `main.tex` and companion documents (`Title Page`, `Highlights`, `Cover Letter`).
 - Call `trigger_latex_compile` to verify sandboxed clean/diff PDF builds (and catch missing packages or LaTeX errors cleanly without polluting the repo).

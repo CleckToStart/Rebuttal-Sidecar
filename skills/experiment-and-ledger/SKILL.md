@@ -30,6 +30,7 @@ Never run "nice-to-have" sweeps without a hypothesis. Every planned run must map
 - **Main Comparison**: Select strong, recent, fair baselines tuned under matched compute/data budgets. Report primary + efficiency/cost metrics (accuracy, latency, memory, variance across seeds).
 - **Causal Ablations**: Isolate *each* architectural component or assumption one factor at a time to verify why the gain happens rather than merely stacking parts.
 - **Stress & Boundary Tests**: Include sensitivity sweeps, out-of-distribution splits, or explicit failure cases to establish credible boundaries.
+- **Appendix Table Defense**: Do not put unpolished raw tables into the appendix; report multi-seed variance/confidence intervals on quantitative appendix tables too (or explicitly mark secondary runs as *exploratory/illustrative*), because AI-assisted reviewers weigh deep-appendix tables equally with main results.
 
 ### 2. Enforce Strict Evidence State Discipline
 

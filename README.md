@@ -163,9 +163,9 @@ python -m venv .venv
 | **1. 选题与直觉** | [`research-idea-and-intuition`](skills/research-idea-and-intuition/SKILL.md) | 苏格拉底式问题收敛、五维价值框（Higher/Faster/Stronger/Cheaper/Broader）、MECE 与审稿前 3 分钟测试、概念硬核评审 |
 | **2. 文献与证据** | [`literature-and-evidence`](skills/literature-and-evidence/SKILL.md) | 按机制聚类的对比矩阵、带日期的竞品追踪、显式研究筛选边界（Study Screening）与零幻觉 BibTeX 核验 |
 | **3. 实验与台账** | [`experiment-and-ledger`](skills/experiment-and-ledger/SKILL.md) | 对齐 `claims_ledger.md` 的对照与消融协议、`Proposed/Executed/Verified` 状态隔离、`datas/README.md` 溯源与每轮结论闭环 |
-| **4. 写作与人味化** | [`academic-paper-writing`](skills/academic-paper-writing/SKILL.md) | 4 拍摘要、漏斗/七要素引言、证据前置结果叙事、禁用 AI 空洞词与破折号连接、去除防御性废话及投稿附属文档撰写 |
-| **5. 审稿与完整性** | [`paper-review-and-integrity`](skills/paper-review-and-integrity/SKILL.md) | 只诊不改的模拟审稿、正文/表格/台账/数据溯源数值一致审计、引用核查、双盲匿名检查与投稿合规门禁 |
-| **6. 返修与转投** | [`paper-rebuttal-workflow`](skills/paper-rebuttal-workflow/SKILL.md) | 审稿意见原子拆解、证据约束承诺、修改块双向关联核验、转义 LaTeX/Markdown 回复信导出与拒稿转投迁移 |
+| **4. 写作与人味化** | [`academic-paper-writing`](skills/academic-paper-writing/SKILL.md) | 4 拍摘要、漏斗/七要素引言、证据前置结果叙事、禁用 AI 空洞词与破折号连接、正文自洽与正文-附录强一致卫生规范及附属文档撰写 |
+| **5. 审稿与完整性** | [`paper-review-and-integrity`](skills/paper-review-and-integrity/SKILL.md) | 双轨预审（P0 仅正文人类代理 + P1 全文技术核查以消解附录偏置）、多端数值/公式一致审计、引用核查与双盲合规门禁 |
+| **6. 返修与转投** | [`paper-rebuttal-workflow`](skills/paper-rebuttal-workflow/SKILL.md) | 审稿意见原子拆解、`[Main]`/`[Appendix]` 先修后收拢回复策略、修改块双向关联核验、转义回复信导出与拒稿转投迁移 |
 
 ### 一键导入到 AI 编程助手
 

@@ -21,6 +21,19 @@ Act as a demanding, constructive top-venue reviewer and submission auditor befor
 - Verifying every `\cite{}` against `refs.bib` and actual cited findings (`检查引用 / citation-check`)
 - Running final double-blind anonymity, page-limit, Highlights character count, and clean build checks
 
+## Dual-Track Pre-Submission AI Review (Mitigating Appendix Bias)
+
+Never evaluate a draft solely by feeding the full PDF (main body + appendix) to an LLM with a generic review prompt. Empirical audits show frontier LLMs draw >50% of weaknesses from deep in the appendix while under-critiquing the opening framing pages (pages 1–5). Always execute a **two-track audit**:
+
+1. **Track 1 — Main-Body-Only Review (Human Proxy)**:
+   - Strip all appendix pages and evaluate **only the main body (pages 1–9)**.
+   - Focus heavily on the first 5 pages: problem framing, motivation validity, methodological soundness, self-contained presentation (no core intuition or testing procedures buried in the appendix), and whether headline claims match main results.
+2. **Track 2 — Full-Paper Detail Audit (AI Technical Auditor)**:
+   - Evaluate the **complete PDF (main body + appendix)** explicitly as a technical consistency auditor rather than a novelty judge.
+   - Hunt specifically for: (a) equation, loss-weight, notation, or hyperparameter contradictions between main text and appendix, (b) unaddressed confounds or alternative explanations in secondary analyses, and (c) missing statistical defenses (seeds, paired confidence intervals, significance tests).
+3. **Weighted Triage**:
+   - Label Track 1 findings as **P0 (`[Main]` — Fatal/Core)** and Track 2 findings as **P1 (`[Appendix]` — Consistency/Polish)**. Never let a long list of Track 2 appendix nitpicks distract from fixing a weak main narrative.
+
 ## Audit Passes
 
 ### 1. First-3-Minute Reviewer Test
@@ -34,14 +47,15 @@ Evaluate the manuscript with a busy top-conference/journal reviewer's eyes:
 
 ### 2. Quantitative & Claim Integrity Audit
 
-Cross-check manuscript numbers across four surfaces:
+Cross-check manuscript numbers, equations, and definitions across five surfaces:
 
 1. Prose in Abstract / Introduction / Results
-2. LaTeX tables
-3. `docs/claims_ledger.md`
-4. `datas/README.md`
+2. Main-body LaTeX tables and equations
+3. Appendix equations, hyperparameter tables, and auxiliary ablations
+4. `docs/claims_ledger.md`
+5. `datas/README.md`
 
-Flag immediately: mismatched percentages or deltas, boldface placed on non-best metrics, missing variance/error bars, ungrounded `[PENDING]` placeholders, or prose claims exceeding what the cited table actually measured.
+Flag immediately: mismatched percentages/notation/loss weights between main text and appendix, boldface placed on non-best metrics, missing variance/error bars, ungrounded `[PENDING]` placeholders, or prose claims exceeding what the cited table actually measured.
 
 ### 3. Reference & Citation Verification (`refs.bib`)
 
@@ -68,6 +82,6 @@ Verify the submission package before generating final PDF/archives:
 This skill works **100% standalone** via file inspection and LaTeX CLI checks. If `rebuttal-sidecar` MCP is connected:
 
 - Call `list_paper_manuscripts` to inspect the active submission directory, companions, and baselines.
-- Call `read_research_doc` (`key="claims_ledger"`) to audit manuscript numbers against the project ledger.
+- Call `read_research_doc` (`key="claims_ledger"`) to audit main-body and appendix numbers/hyperparameters against the project ledger.
 - Call `trigger_latex_compile` to verify clean compilation and inspect parsed error lines (`log_tail` / `errors`) without cluttering the manuscript directory.
-- Call `save_research_doc` (`key="todo"`) to log pre-submission blocking defects into `docs/todo.md`.
+- Call `save_research_doc` (`key="todo"`) to log Track 1 (`P0 [Main]`) blockers separately from Track 2 (`P1 [Appendix]`) consistency fixes into `docs/todo.md` so `latexdiff` verification stays prioritized.
