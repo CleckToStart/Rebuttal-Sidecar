@@ -3,6 +3,8 @@
 This directory packages a modular, open-standard ([Agent Skills](https://agentskills.io/)) **academic paper full-lifecycle skill suite**. Each skill is **dual-mode**: it runs **100% standalone** on plain files + Git in any coding agent, and automatically leverages **Rebuttal Sidecar** + MCP acceleration when connected.
 
 > **Scope note**: By design, this suite focuses on research ideation, documentation, literature & evidence, experiment ledgers, scientific writing/polishing, rigorous review/integrity checks, and peer-review rebuttal workflows — **plotting and figure-drawing skills are intentionally excluded** so you can pair any dedicated plotting tool you prefer.
+>
+> **Language Policy (面向用户文档强制中文规范)**: All user-facing documents (`docs/master_design.md` 课题主文档, `docs/claims_ledger.md` 证据台账, `docs/todo.md` 待办事项与预算排期, `datas/README.md` 数据溯源说明, experiment logs, literature reviews, simulated review reports, rebuttal decomposition plans, and interactive summaries) **MUST be written in Simplified Chinese (简体中文)** following the standard Chinese templates under [`research-docs-workflow/assets/`](research-docs-workflow/assets/). Only English-venue manuscript LaTeX sources (`*.tex`), formal English companions (`highlights.tex`, `cover_letter.tex`), and final response letters sent to English-venue reviewers use English.
 
 ---
 

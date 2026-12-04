@@ -12,6 +12,8 @@ metadata:
 
 Transform vague research topics into falsifiable questions, crisp contributions, and reviewer-ready scientific framing before committing code or drafting manuscript prose.
 
+> **Language mandate (简体中文)**: All user-facing outputs from this skill — Socratic scoping notes, 5-Dimension value evaluations, concept-only review verdicts, and updates to `docs/master_design.md` / `docs/claims_ledger.md` — **MUST be written in Simplified Chinese** using the canonical Chinese templates.
+
 ## When to Use
 
 - The user starts with a broad topic, tentative paper title, or rough intuition and needs a concrete research question

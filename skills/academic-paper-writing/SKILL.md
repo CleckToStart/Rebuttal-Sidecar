@@ -13,6 +13,8 @@ metadata:
 Draft and refine concise, reviewer-proof scientific prose anchored directly in `docs/master_design.md` and verified entries in `docs/claims_ledger.md`, while stripping AI-generated fluff and hollow overclaims.
 
 > **Scope note**: Focuses strictly on manuscript structure, prose quality, LaTeX section drafting, and submission companion texts. Does **not** draw figures or charts.
+>
+> **Language mandate (简体中文)**: All user-facing documents (`docs/master_design.md`, `docs/claims_ledger.md`, `docs/todo.md`, `datas/README.md`, outline memos, and revision summaries for the user) **MUST be written in Simplified Chinese**. Only target English-venue LaTeX manuscripts (`main.tex`) and formal English submission companions (`highlights.tex`, `cover_letter.tex`) are written in English.
 
 ## When to Use
 

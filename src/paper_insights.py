@@ -318,36 +318,88 @@ def _build_claim_matrix(project_root: Path, manuscript_dir: Path, stripped_tex: 
         return []
     datas_readme = manuscript_dir / "datas" / "README.md"
     datas_text = datas_readme.read_text(encoding="utf-8", errors="replace").lower() if datas_readme.is_file() else ""
-    tex_lower = stripped_tex.lower()
+    tex_lower = stripped_tex.lower().replace("\\%", "%")
+    docs_dir = project_root / "docs"
 
     rows: list[dict] = []
+    current_section = ""
+    table_mode = ""
+
     for raw in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+            if heading and not heading.startswith(("证据台账", "台账规则", "Claims Ledger")):
+                current_section = heading
+            continue
         if not (line.startswith("|") and line.endswith("|")):
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
         if len(cells) < 5:
             continue
-        first_low = cells[0].lower()
-        if first_low in ("claim id", "id", ":---", "---") or all(ch in "-: " for ch in cells[0]):
-            continue
-        cid = cells[0].strip("` ")
-        claim_text = cells[1]
-        exp_ref = cells[2].strip("` ")
-        metric = cells[3].strip("` ")
-        status_raw = cells[4].strip("` ")
-        target_sec = cells[5] if len(cells) >= 6 else ""
 
-        sec_tokens = [tok.strip().lower() for tok in re.split(r"[/,;]+", target_sec) if len(tok.strip()) >= 3]
-        in_manuscript = any(tok in tex_lower for tok in sec_tokens) or (bool(metric) and metric.strip("%+- ") in tex_lower)
-        run_tokens = [tok.strip().lower() for tok in re.findall(r"[A-Za-z0-9_.-]{3,}", exp_ref)]
-        has_data_trace = bool(datas_text) and any(tok in datas_text for tok in run_tokens)
+        # Separator line
+        if all(all(ch in "-: " for ch in c) for c in cells):
+            continue
+
+        first_clean = cells[0].strip("`* ").lower()
+        header_join = " ".join(c.strip("`* ").lower() for c in cells)
+        if first_clean in ("id", "claim id") or "结论" in header_join or "core claim" in header_join:
+            if "精确数字" in header_join or "强度" in header_join or "数据与记录出处" in header_join or len(cells) == 5:
+                table_mode = "zh5"
+            else:
+                table_mode = "legacy6"
+            continue
+
+        is_zh5 = (table_mode == "zh5") or (table_mode == "" and len(cells) == 5)
+        if is_zh5:
+            cid = cells[0].strip("`* ")
+            claim_text = cells[1].strip()
+            metric = cells[2].strip("`* ")
+            exp_ref = cells[3].strip("`* ")
+            status_raw = cells[4].strip("`* ")
+            target_sec = current_section or "主线台账"
+
+            # Truncate overly long prose metrics cleanly for UI pill display while preserving numbers
+            metric_numbers = re.findall(r"\d+(?:\.\d+)?%|\b\d+/\d+\b|\b0\.\d{2,}\b", metric)
+            in_manuscript = any(tok.lower() in tex_lower for tok in metric_numbers)
+            if not in_manuscript and target_sec:
+                sec_tokens = [tok.strip().lower() for tok in re.split(r"[/,;：:（）()\s]+", target_sec) if len(tok.strip()) >= 3]
+                in_manuscript = any(tok in tex_lower for tok in sec_tokens)
+
+            # Check datas/README.md or linked files on disk
+            run_tokens = [tok.strip().lower() for tok in re.findall(r"[A-Za-z0-9_.-]{3,}", exp_ref)]
+            has_data_trace = bool(datas_text) and any(tok in datas_text for tok in run_tokens)
+            if not has_data_trace:
+                for lm in re.finditer(r"\]\(([^)#]+)", exp_ref):
+                    rel = lm.group(1).strip()
+                    if any((base / rel).exists() for base in (docs_dir, project_root, manuscript_dir)):
+                        has_data_trace = True
+                        break
+
+            metric_display = metric if len(metric) <= 90 else (metric[:87].rstrip() + "...")
+        else:
+            cid = cells[0].strip("`* ")
+            claim_text = cells[1]
+            exp_ref = cells[2].strip("`* ")
+            metric_display = cells[3].strip("`* ")
+            status_raw = cells[4].strip("`* ")
+            target_sec = cells[5] if len(cells) >= 6 else current_section
+
+            sec_tokens = [tok.strip().lower() for tok in re.split(r"[/,;]+", target_sec) if len(tok.strip()) >= 3]
+            in_manuscript = any(tok in tex_lower for tok in sec_tokens) or (
+                bool(metric_display) and metric_display.strip("%+- ") in tex_lower
+            )
+            run_tokens = [tok.strip().lower() for tok in re.findall(r"[A-Za-z0-9_.-]{3,}", exp_ref)]
+            has_data_trace = bool(datas_text) and any(tok in datas_text for tok in run_tokens)
 
         status_low = status_raw.lower()
-        verified = any(w in status_low for w in ("verified", "done", "pass", "已验证", "完成"))
+        verified = status_raw.strip().upper() == "A" or any(
+            w in status_low for w in ("verified", "done", "pass", "已验证", "完成", "已证")
+        )
         if verified and in_manuscript and (has_data_trace or not (manuscript_dir / "datas").is_dir()):
             health = "green"
-        elif verified or in_manuscript or has_data_trace:
+        elif verified or in_manuscript or has_data_trace or status_raw.strip().upper() == "B":
             health = "amber"
         else:
             health = "red"
@@ -357,7 +409,7 @@ def _build_claim_matrix(project_root: Path, manuscript_dir: Path, stripped_tex: 
                 "id": cid,
                 "claim": claim_text,
                 "experiment": exp_ref,
-                "metric": metric,
+                "metric": metric_display,
                 "ledger_status": status_raw,
                 "target_section": target_sec,
                 "in_manuscript": in_manuscript,

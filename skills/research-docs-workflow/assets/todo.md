@@ -1,22 +1,40 @@
-# Iteration TODO (`todo.md` / 待办)
+# 待办事项与预算排期（v1 主线）
 
-> Log newly validated findings, surfaced open questions, and next actions after every experiment round or AI design session. Cross-check against `master_design.md` and `claims_ledger.md` before committing in a standalone `docs:` commit.
+`<YYYY-MM-DD>` 更新（概述当前所处阶段，如：**P0–P1 核心实验阶段 / P2 跨模型与消融验证阶段 / P3 零实验消耗定稿与返修阶段**，以及剩余 API / 算力预算状态）。
 
-## Active Iteration
+> **语言规范**：面向研究者协作与追踪的所有待办排期文档**统一使用简体中文撰写**，每轮实验或 AI 会话结束后同步更新并独立 `docs:` 提交。
 
-### Validated Conclusions (Recent Round)
+---
 
-- [YYYY-MM-DD] Summarize confirmed experimental or theoretical findings (cite run ID).
+## 1. 已完成实验封板总表（P0 – P2）
 
-### Open Questions & Risks
+- [x] **P0｜基础验证底座与核心基线跑通** — **已完成（`<YYYY-MM-DD>` 封板）**
+  - 核心结论：完成基准测试集验证（例如 `N/N` 有效样本全量打通），明确主要性能与成本瓶颈（写入台账 **E1–E2**）。
+- [x] **P1｜主实验、核心机制对照与机制消融** — **已完成（`<YYYY-MM-DD>` 封板）**
+  - 核心结论：完成主方法与强基线、关键模块消融对比，量化收益与统计学显著性检验达标（写入台账 **E3–E5** `A/B` 级）。
 
-- [ ] Describe unresolved anomalies, edge cases, or reviewer-anticipated concerns.
+---
 
-### Next Actions
+## 2. 当前推进中与待办事项（按优先级分级）
 
-- [ ] Action 1 — Owner / Expected verification outcome.
-- [ ] Action 2 — Owner / Expected verification outcome.
+### P2｜补充验证、跨分布/跨模型复现与边界消融（有实验预算控制）
+- [ ] **P2.1 跨模型 / 跨数据集确认集独立验证** — *预期开销 / 期限*
+  - 验收标准：在未参与调参的确认集上完成全部随机种子测试，指标达到预期且同步记录至 `datas/README.md` 与 `claims_ledger.md`。
+- [ ] **P2.2 关键超参数敏感性与边界失效分析**
+  - 验收标准：补齐附录定量表格所需的多随机种子均值/方差或明确标注为探索性诊断，确保正文与附录符号、参数零矛盾。
 
-## Resolved Archive Log
+### P3｜论文图表、英文/中文正文定稿与复现包（零实验消耗）
+- [ ] **P3.1 绘制核心矢量主图（PDF + SVG，色盲安全配色，脚本从 `datas/` 确定性直出）**
+  - **Figure 1（动机与总览）**：核心痛点示例、机制直观对比与整体方法架构；
+  - **Figure 2–4（实证与消融曲线）**：直接绑定台账中的精确数值与误差棒。
+- [ ] **P3.2 撰写投稿正文与自洽附录**
+  - 按 [课题主文档](master_design.md) 完成正文与完整证明/超参附录，全文数字 100% 对齐 [证据台账](claims_ledger.md)。
+- [ ] **P3.3 双轨内部预审、引用核验与匿名复现包**
+  - 执行正文独立盲审（Track 1）与全稿一致性审计（Track 2），逐条核验 `refs.bib` 引文，打包脱敏代码与数据溯源说明。
 
-- [x] `[YYYY-MM-DD]` Completed milestone or resolved question (see Git log for full history).
+---
+
+## 3. 决策记录与待确认问题
+
+- [ ] **`[<YYYY-MM-DD>]`** 记录本轮暴露出的异常现象、实验设计取舍、审稿潜在质疑点及负责人/解决路径。
+- [x] **`[<YYYY-MM-DD>]`** 已解决的问题与确认后的决策归档（完整历史见 Git 提交记录）。

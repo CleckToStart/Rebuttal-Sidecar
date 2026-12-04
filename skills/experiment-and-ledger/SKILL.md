@@ -13,6 +13,8 @@ metadata:
 Bridge scientific claims and empirical proof cleanly: design fair benchmarks and ablations, audit actual run outputs without conflating plans with observations, and close every iteration loop in `docs/`.
 
 > **Scope note**: This skill governs experiment design, execution discipline, diagnostics, and tabular/ledger tracking. It **does not** generate charts or diagrams.
+>
+> **Language mandate (简体中文)**: All user-facing documents written or updated by this skill — `docs/claims_ledger.md`（证据台账）, `docs/todo.md`（待办事项与预算排期）, `datas/README.md`（数据溯源说明）, experiment logs, and analysis summaries — **MUST be written in Simplified Chinese** following the canonical templates in `research-docs-workflow/assets/` (`| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |` with `A / B / C / 已证` grading and `P0–P3` prioritized TODOs).
 
 ## When to Use
 
@@ -55,9 +57,9 @@ Whenever raw logs or aggregated result tables are copied into `docs/manuscripts/
 
 After every completed experiment round or diagnostic session:
 
-1. Tag supporting Run IDs and verified numbers in `docs/claims_ledger.md`.
-2. Log validated conclusions, unresolved anomalies, and bounded next actions in `docs/todo.md`.
-3. Cross-check both files against `docs/master_design.md` to ensure no goal drift.
+1. Update supporting entries in `docs/claims_ledger.md` (`| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |`, tagging `A / B / C / 已证` and isolating calibration vs. confirmation/post-unlock protocols cleanly).
+2. Update completed milestones, open anomalies, prioritized `P0–P3` next actions, and budget status in `docs/todo.md` (`待办事项与预算排期`).
+3. Cross-check both files against `docs/master_design.md` (`课题主文档`) in Simplified Chinese to ensure no goal drift.
 4. Commit the documentation update cleanly in its own standalone Git commit (e.g., `docs: record exp-04 ablation results in ledger and todo`), separate from training code changes.
 
 ## Gotchas

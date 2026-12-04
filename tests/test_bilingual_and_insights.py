@@ -289,3 +289,46 @@ def test_bilingual_filters_icml_frontmatter_and_expands_custom_macros(tmp_path: 
     joined = "\n".join(s["en_text"] for s in segs)
     for noise in ("icmlsetsymbol", "icmlauthorlist", "icmlaffiliation", "icmlcorrespondingauthor", "twocolumn", "externaldocument", "printAffiliationsAndNotice", "vskip"):
         assert noise not in joined
+
+
+def test_claim_matrix_parses_chinese_five_column_ledger(tmp_path: Path) -> None:
+    repo = tmp_path / "cn_ledger_repo"
+    ms_dir = repo / "docs" / "manuscripts" / "ICML_2027"
+    (ms_dir / "datas").mkdir(parents=True)
+    (repo / "docs" / "figures").mkdir(parents=True)
+    (repo / "docs" / "figures" / "summary.csv").write_text("k,v\n1,77.2\n", encoding="utf-8")
+    (ms_dir / "datas" / "README.md").write_text("包含 pure-iid-20261130-N2-runs.csv 来源说明。\n", encoding="utf-8")
+    (repo / "docs" / "claims_ledger.md").write_text(
+        "# 证据台账（v6 主线版）\n\n"
+        "## 第一段故事：动机诊断（C1）\n\n"
+        "| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |\n"
+        "|---|---|---|---|---|\n"
+        "| E14 | 失败轨迹主动交付非空补丁 | 99.6%（247/248） | [N2 日志](figures/summary.csv) | **A** |\n"
+        "| E21 | 在线评审额外开销 | +266.6% | 未记录外部脚本 | B |\n"
+        "| T1 | 观测可区分度上界 | Theorem 2.1 | [证明文档](证明.md) | 已证 |\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "证明.md").write_text("# 证明\n", encoding="utf-8")
+    (ms_dir / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n"
+        "Our method observes 99.6\\% delivery rate in Theorem 2.1.\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    app = SidecarApp(config=AppConfig(path=tmp_path / "cfg_cn.json"), initial_workspace=str(repo), enable_watchers=False)
+    port = app.start(port=0)
+    try:
+        code, insights = _http_json(f"http://127.0.0.1:{port}/api/paper/insights?manuscript=ICML_2027")
+        assert code == 200
+        rows = {r["id"]: r for r in insights["claim_matrix"]}
+        assert rows["E14"]["health"] == "green"
+        assert rows["E14"]["ledger_status"] == "A"
+        assert rows["E14"]["has_data_trace"] is True
+        assert rows["E14"]["in_manuscript"] is True
+        assert "第一段故事" in rows["E14"]["target_section"]
+        assert rows["E21"]["health"] == "amber"
+        assert rows["T1"]["ledger_status"] == "已证"
+        assert rows["T1"]["has_data_trace"] is True
+    finally:
+        app.stop()

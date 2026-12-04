@@ -372,7 +372,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "save_research_doc",
-        "description": "Write or template-initialize one of the three core research documents under docs/ (master_design.md, claims_ledger.md, todo.md) and refresh the UI.",
+        "description": "Write or template-initialize one of the three core research documents under docs/ (master_design.md, claims_ledger.md, todo.md) in Simplified Chinese using canonical Chinese templates (课题主文档 / 5-column 证据台账 / 待办事项与预算排期) and refresh the UI.",
         "inputSchema": _obj_schema(
             {
                 "key": _str_prop("Target core document key.", enum=["master_design", "claims_ledger", "todo"]),
@@ -610,6 +610,7 @@ class McpServer:
                 "academic writing & appendix hygiene, dual-track pre-submission review, and peer-review rebuttal) are "
                 "bundled as MCP prompts (prompts/list, prompts/get) and Markdown resources (sidecar://skills/<name>). "
                 "Fetch the relevant skill instructions before planning or modifying paper docs, manuscripts, or rebuttals. "
+                "LANGUAGE POLICY: All user-facing research documents (docs/master_design.md 课题主文档, docs/claims_ledger.md 证据台账 with columns '| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |', docs/todo.md 待办事项与预算排期 with P0-P3 & 已完成实验封板总表, datas/README.md, review reports, and user summaries) MUST be written in Simplified Chinese; only English-venue .tex manuscripts and English submission rebuttal letters use English. "
                 "For bilingual EN->ZH manuscript translation, call get_bilingual_segments then save_bilingual_translation. "
                 "IMPORTANT: Whenever you edit manuscript .tex files to address reviewer comments, immediately call "
                 "link_review_diff_hunks (with refresh_diff=true and auto_link_orphans=true or explicit links/hunk_ids) "

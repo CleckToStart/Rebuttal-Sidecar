@@ -1,14 +1,14 @@
-# Manuscript Data Lineage (`datas/README.md`)
+# 论文数据溯源说明（datas/README.md）
 
-> Document the exact origin, version, preprocessing script, and target figure/table for every raw and processed data file placed under `datas/` so numbers stay reproducible during peer review and rebuttal.
+> **语言规范**：请使用**简体中文**详细记录 `datas/` 目录下每一份原始结果与汇总数据文件的准确来源、版本号、预处理脚本与对应的论文图表 / 台账条目，确保审稿返修阶段随时可核验与复现。
 
-## Data Inventory
+## 数据文件清单
 
-| File / Folder | Type (Raw / Processed) | Source / Benchmark / Script | Command or Preprocessing Steps | Used By Figure / Table |
+| 文件 / 目录 | 类型（原始 / 处理后） | 来源实验 / 基准 / 脚本 | 生成命令或预处理步骤 | 对应论文图表 / 台账 ID |
 | :--- | :--- | :--- | :--- | :--- |
-| `raw_results.csv` | Raw | `exp-01` run on `<date>` | Direct export from evaluation harness | Table 1 |
-| `ablation_summary.csv` | Processed | `scripts/aggregate_ablation.py` | Aggregated mean ± std across 5 seeds | Figure 2, Table 3 |
+| `raw_results.csv` | 原始数据 | `exp-01` 评测运行（`<YYYY-MM-DD>`） | 由官方评测 harness 直接导出 | Table 1、台账 E1 |
+| `ablation_summary.csv` | 处理后数据 | `scripts/aggregate_ablation.py` | 汇总 5 个随机种子的均值与标准差 | Figure 2、Table 3、台账 E5 |
 
-## Reproducibility Notes
+## 可复现性备注
 
-- Random seeds, hardware environment, or dataset split versions relevant to regenerating these numbers.
+- 记录与数值再生强相关的随机种子、硬件环境、数据集划分版本号及环境变量配置。

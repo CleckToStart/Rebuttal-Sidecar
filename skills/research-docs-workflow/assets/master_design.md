@@ -1,25 +1,24 @@
-# Master Design (`master_design.md` / 主文档)
+# 课题主文档（master_design.md）
 
-> Maintain this file as the single high-level architectural compass for the research project. Never create `*_old.md` or `*_v2.md` duplicates; commit changes directly in Git.
+> **语言规范**：面向研究者阅读的所有课题设计文档**统一使用简体中文撰写**。请将本文件维护为整个研究工程的唯一上层设计指南，严禁创建 `*_old.md` 或 `*_v2.md` 冗余副本，所有演进直接由 Git 提交历史托管。
 
-## 1. Why — Motivation & Research Gap
+## 1. 为什么做（Why — 研究动机与核心痛点）
 
-- **Problem Statement**: What concrete limitation in prior work or real-world systems makes this research necessary?
-- **Core Bottleneck**: Why do existing baselines fail on this bottleneck?
-- **Target Venue / Audience**: Expected submission venue (e.g., `<JournalAbbr>` / top conference) and positioning.
+- **问题定义**：现有工作或实际系统在何种具体约束与真实场景下面临严峻限制？
+- **结构性瓶颈**：现有 SOTA 基线之所以失效，其背后的深层结构性原因是什么（而非简单“速度慢/精度低”）？
+- **目标发表期刊/会议**：拟投稿目标（如 `<JournalAbbr>` / 顶会名称）、篇幅要求与审稿定位。
 
-## 2. How — Method & System Design
+## 2. 怎么做（How — 核心洞察与方法设计）
 
-- **Key Insight**: The central hypothesis or structural idea behind the proposed approach.
-- **Methodology Overview**:
-  - Module A: ...
-  - Module B: ...
-  - Training / Theoretical Guarantee: ...
-- **Implementation & Data Boundaries**: Scope of datasets, baselines, and evaluation protocols.
+- **核心洞察（Key Insight）**：打破上述结构性瓶颈的一句话本质思路或理论出发点。
+- **方法模块拆解**：
+  - **模块 A（机制与直观逻辑）**：……
+  - **模块 B（关键算法与理论保证）**：……
+- **实现与实验边界**：数据集划分规范（校准集 / 确认集严格隔离）、强基线选型、计算开销预算与公平对比前提。
 
-## 3. Expected Outcomes — Hypotheses & Success Criteria
+## 3. 预期成果与主线假设（Expected Outcomes）
 
-| Hypothesis ID | Quantitative / Qualitative Target | Planned Verification | Linked Claim |
-| :--- | :--- | :--- | :--- |
-| H1 | Outperform SOTA baseline on primary metric | Main benchmark comparison | C1 |
-| H2 | Each core component yields positive ablation gain | Ablation study | C2 |
+| 假设 ID | 量化 / 定性核心目标 | 计划验证实验与统计检验 | 对应证据台账主线 |
+|---|---|---|---|
+| H1 | 在核心基准上相对最强基线取得显著提升（给出明确度量与预期幅度） | 主实验全量对比 + 配对检验 / 置信区间 | 第一/二段故事（C1/C2） |
+| H2 | 去除任一核心模块均导致可观测性能退化；跨分布迁移守住误差/预算上界 | 单因素消融 + 确认集样本外验证 | 第二/三段故事（C2/C3） |

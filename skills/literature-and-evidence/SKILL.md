@@ -12,6 +12,8 @@ metadata:
 
 Retrieve, verify, position, and screen scholarly prior art without hallucinating references or confusing broad exploration with formal systematic screening.
 
+> **Language mandate (简体中文)**: All user-facing literature syntheses, comparison matrices, preprint overlap watches, systematic screening logs, and `docs/` updates **MUST be written in Simplified Chinese** (preserving original English paper titles, author names, and BibTeX metadata verbatim inside citations and `refs.bib`).
+
 ## When to Use
 
 - Mapping the related-work landscape, SOTA baselines, datasets, and evaluation benchmarks for a new paper

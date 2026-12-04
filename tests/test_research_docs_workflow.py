@@ -47,6 +47,7 @@ def test_skill_package_follows_agent_skills_standard() -> None:
         assert name_match and name_match.group(1).strip() == skill_name
         assert desc_match and 20 < len(desc_match.group(1).strip()) <= 1024
         assert "## Optional Rebuttal-Sidecar MCP Acceleration" in body
+        assert "简体中文" in body, f"{skill_name}/SKILL.md must enforce Simplified Chinese user-facing docs"
 
     docs_skill_dir = skills_root / "research-docs-workflow"
     for rel in (
@@ -57,6 +58,21 @@ def test_skill_package_follows_agent_skills_standard() -> None:
         "assets/gitignore.snippet",
     ):
         assert (docs_skill_dir / rel).is_file(), f"Missing skill asset: {rel}"
+
+    ledger_tpl = (docs_skill_dir / "assets" / "claims_ledger.md").read_text(encoding="utf-8")
+    assert "# 证据台账" in ledger_tpl
+    assert "## 台账规则" in ledger_tpl
+    assert "| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |" in ledger_tpl
+
+    todo_tpl = (docs_skill_dir / "assets" / "todo.md").read_text(encoding="utf-8")
+    assert "# 待办事项与预算排期" in todo_tpl
+    assert "已完成实验封板总表" in todo_tpl
+    assert "P0" in todo_tpl and "P3" in todo_tpl
+
+    master_tpl = (docs_skill_dir / "assets" / "master_design.md").read_text(encoding="utf-8")
+    assert "# 课题主文档" in master_tpl
+    datas_tpl = (docs_skill_dir / "assets" / "datas_README.md").read_text(encoding="utf-8")
+    assert "# 论文数据溯源说明" in datas_tpl
 
     assert "Appendix Hygiene & Main-Appendix Alignment" in (
         skills_root / "academic-paper-writing" / "SKILL.md"
@@ -177,8 +193,19 @@ def test_http_research_docs_crud_and_template_init(tmp_path: Path) -> None:
         with urllib.request.urlopen(init_req, timeout=5) as resp:
             created = json.loads(resp.read().decode("utf-8"))
         assert created["doc"]["exists"] is True
-        assert "Master Design" in created["doc"]["content"]
+        assert "课题主文档" in created["doc"]["content"]
         assert (repo / "docs" / "master_design.md").is_file()
+
+        for extra_key, expected_hdr in (("claims_ledger", "# 证据台账"), ("todo", "# 待办事项与预算排期")):
+            extra_req = urllib.request.Request(
+                f"{base}/api/research-docs",
+                data=json.dumps({"key": extra_key, "init_template": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            )
+            with urllib.request.urlopen(extra_req, timeout=5) as resp:
+                extra_doc = json.loads(resp.read().decode("utf-8"))
+            assert expected_hdr in extra_doc["doc"]["content"]
 
         edit_req = urllib.request.Request(
             f"{base}/api/research-docs",

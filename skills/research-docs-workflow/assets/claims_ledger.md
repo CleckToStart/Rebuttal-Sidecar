@@ -1,15 +1,52 @@
-# Claims Ledger (`claims_ledger.md` / 台账)
+# 证据台账（v1 主线版）
 
-> Map every paper-worthy innovation point and empirical claim directly to verified experimental runs. Update immediately after each experiment round in a standalone `docs:` commit.
+`<YYYY-MM-DD>` 更新（说明本轮已完成的核心实验、模型/数据集范围及最新状态）。按 [课题主文档](master_design.md) 编排，**正文与附录中出现的每一个数字必须来自本页**，并能追溯到 `docs/manuscripts/<投稿目录>/datas/README.md` 与对应实验记录。历史快照由 Git 提交历史托管，不另建 `*_old.md` 副本。
 
-## Innovation & Evidence Table
+> **语言规范**：面向研究者阅读的所有科研文档（主文档、证据台账、待办排期、实验记录等）**统一使用简体中文撰写**。
 
-| Claim ID | Core Claim / Innovation Point | Supporting Experiment (Run ID / Script) | Observed Key Metric | Status | Target Manuscript Section |
-| :--- | :--- | :--- | :--- | :---: | :--- |
-| C1 | e.g., Proposed method reduces error by X% over baseline | `exp-01` (`scripts/run_main.py`) | `+2.4%` vs SOTA | Verified | Introduction / Experiments |
-| C2 | e.g., Component M drives stability under noisy inputs | `exp-02` (`scripts/ablate_m.py`) | Variance `-35%` | Pending | Method / Ablation |
+## 台账规则
 
-## Alignment Check Against `master_design.md`
+1. **强度分级**：`A`＝全量基准/完整划分/多随机种子独立可复算且统计检验完备；`B`＝单子集机制消融、试点样本或阶段性诊断；`C`＝早期辅助背景记录；`已证`＝形式化定理/引理证明完备。
+2. **零泄露与协议隔离**：开发集/校准集调参与最终测试集/确认集评测严格隔离；若存在后续补充验证协议或边界诊断，必须在正文中与原始锁定结果分节标注，绝不事后回调阈值或篡改对比口径。
+3. **核心术语与风险口径**：在此统一定义关键缩写、评估指标、显著性检验方法（如精确二项检验、Bootstrap CI）及统计损失边界的口径。
 
-- [ ] Every active claim supports the primary thesis in `master_design.md`.
-- [ ] Every quantitative number cited in `<JournalAbbr>_manuscript/` traces back to an experiment entry above and a source note in `datas/README.md`.
+---
+
+## 实验底座与任务范围依据
+
+| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |
+|---|---|---|---|---|
+| E1 | 评估底座与标注/基准测试全量打通，验证集规模与覆盖范围核验通过 | e.g. 基准共 **N / N（100%）** 有效样本（覆盖 X 个子域 / 场景） | [`datas/README.md`](manuscripts/投稿目录/datas/README.md)、实验记录 `exp-01` | A |
+| E2 | 试点样本暴露现有基线的主要瓶颈与计算成本分布特征 | e.g. 试点样本 `k / m` 通过；长难子集消耗 **89%** 总成本 | 实验记录 `pilot-01` | B |
+
+---
+
+## 第一段故事：动机实证与问题诊断（C1）
+
+| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |
+|---|---|---|---|---|
+| E3 | 定量揭示现有主流方法/基线在真实边界下的结构性失效模式 | e.g. 在 N 条完整轨迹/样本上失效比例 **X%（a/b）**，显著优于/差于假设预期（具体量化对照） | 实验记录 `exp-02`、原始结果表 `results_c1.csv` | A |
+
+---
+
+## 第二段故事：核心方法机制、主实验与消融（C2）
+
+| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |
+|---|---|---|---|---|
+| E4 | 本文核心方法在主基准上取得显著增益（附统计检验与开销对比） | 主指标从 **A%** 提升至 **B%（+Δ 点，$p < 0.01$）**，额外计算开销仅 **C%** | 实验记录 `exp-03`、主表 `main_results.csv` | A |
+| E5 | 关键机制消融证明各核心模块的独立因果贡献（剔除模块即退化） | 去除模块 M 后主指标下降 **−Δ 点**，辅助诊断指标从 **X%** 跌至 **Y%** | 消融记录 `ablation-01`、`ablation.csv` | B |
+
+---
+
+## 第三段故事：跨模型/跨场景泛化、效率与形式化保证（C3）
+
+| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |
+|---|---|---|---|---|
+| E6 | 在跨模型或跨分布确认集上零重调参数直接复现核心增益并守住预算约束 | 确认集指标 **X%**（95% CI `[L, U]`），计算预算节省 **Y%** | 确认集记录 `verify-01` | A |
+| T1 | 核心机制在有限样本/观测上界下的形式化定理与误差/风险界 | Theorem / Proposition 1（明确前提条件与收敛界表达式） | 形式化证明文档 | 已证 |
+
+---
+
+## 早期辅助记录（仅附录背景备查）
+
+- **E0（背景备查）**：早期探索性试点或负向实验路径简要归档，仅供附录讨论与返修备查，避免正文混淆。

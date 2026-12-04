@@ -41,13 +41,25 @@ docs/
 
 ## Workflow Steps
 
-### 1. Maintain the Three Core Documents (三文档法)
+### 0. Mandatory Simplified Chinese Language Rule (面向用户文档强制中文)
 
-Keep top-level research documents strictly capped at three files to avoid fragmentation and drift:
+- **ALL user-facing project documents MUST be written in Simplified Chinese (`简体中文`)**: `docs/master_design.md`（课题主文档）、`docs/claims_ledger.md`（证据台账）、`docs/todo.md`（待办事项与预算排期）、`datas/README.md`（数据溯源说明）、实验记录、审稿诊断报告与面向用户的返修拆解计划均须使用简体中文输出。
+- **Only English submission artifacts use English**: English-venue LaTeX manuscripts (`main.tex`), English companion submissions (`highlights.tex`, `cover_letter.tex`), and formal point-to-point rebuttal letters sent to English-venue reviewers remain in English.
 
-- **Master Design (`master_design.md` / 主文档)**: Capture high-level architecture using a three-part narrative: why do this (motivation), how to do it (method), and what results are expected (hypotheses and targets).
-- **Claims Ledger (`claims_ledger.md` / 台账)**: Record every innovation point and paper-worthy claim. Update immediately after each experiment round and explicitly tag which experiment proves each claim so paper drafting can follow the ledger directly.
-- **Iteration TODO (`todo.md` / 待办)**: After every experiment or AI chat session, log newly validated conclusions, add newly surfaced questions, and close resolved items.
+### 1. Maintain the Three Core Documents (三文档法 — 中文标准格式)
+
+Keep top-level research documents strictly capped at three files to avoid fragmentation and drift, using the bundled Simplified Chinese templates in [`assets/`](assets/):
+
+- **Master Design (`master_design.md` / 课题主文档)**: Written in Simplified Chinese. Capture high-level architecture across three parts: 为什么做（motivation & structural bottleneck）、怎么做（core insight & method design）、预期成果与主线假设（hypotheses table mapped to ledger storylines）.
+- **Claims Ledger (`claims_ledger.md` / 证据台账)**: Written in Simplified Chinese following the standard **证据台账** format:
+  - Top update date + main storyline & traceability declaration (*"正文出现的每一个数字必须来自本页"*).
+  - **`## 台账规则`**: 1) **强度分级** (`A` = full benchmark/seeds, `B` = ablation/pilot subset, `C` = auxiliary background, `已证` = formal theorem/proof complete); 2) **零泄露与协议隔离** (strict calibration vs. confirmation separation, post-unlock diagnostics labeled in separate sections); 3) **核心术语与风险口径**.
+  - **Story-grouped 5-column evidence tables**: `| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |` organized under `实验底座与任务范围依据`, `第一段故事（C1）`, `第二段故事（C2）`, `第三段故事（C3）`, and `早期辅助记录（仅附录背景备查）`.
+- **Iteration TODO (`todo.md` / 待办事项与预算排期)**: Written in Simplified Chinese following the standard **待办事项与预算排期** format:
+  - Top status summary + compute/API budget note.
+  - **`## 1. 已完成实验封板总表（P0 – P2）`**: Checked milestones (`- [x] **P0｜...** — **已完成**`) with indented verified key metrics and ledger IDs (`台账 E1–E2 升 A`).
+  - **`## 2. 当前推进中与待办事项（按优先级分级）`**: Unfinished experiment/engineering rounds (`P1`/`P2`) plus `P3` zero-experiment-token manuscript drafting, figures, internal review, and artifact packaging items (`P3.1`–`P3.3`).
+  - **`## 3. 决策记录与待确认问题`**: Open anomalies, trade-offs, and resolved decisions log.
 
 Always cross-check the ledger and TODO against the master design doc so day-to-day iterations never drift off the main research storyline.
 

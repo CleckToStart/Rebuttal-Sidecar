@@ -12,6 +12,8 @@ metadata:
 
 Run an auditable, stress-free peer-review revision cycle: split messy reviewer paragraphs into atomic items, map every edit to concrete manuscript changes, and deliver a calm, evidence-backed response letter (or clean venue-transfer plan).
 
+> **Language mandate (简体中文)**: All user-facing deliverables — reviewer comment decomposition tables, `.rebuttal_todo.json` `summary` / revision notes, transfer plans, and `docs/todo.md` updates — **MUST be written in Simplified Chinese** (`简体中文`). Formal point-to-point response letters (`response_draft` / `export_rebuttal_letter`) match the submission venue language (typically English for international conferences/journals, Chinese for Chinese journals).
+
 ## When to Use
 
 - Receiving Major/Minor Revision or Revise-and-Resubmit reviewer reports
