@@ -260,3 +260,66 @@ def test_windows_autostart_registry_and_api(tmp_path: Path, monkeypatch) -> None
     finally:
         app.stop()
 
+
+def test_window_focus_rejects_different_desktop_and_missing_window(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    cfg = AppConfig(tmp_path / "cfg_focus.json")
+    app = SidecarApp(config=cfg, enable_watchers=False)
+    app.desktop_name = "exebox-hidden"
+    exits: list[bool] = []
+    app.request_exit_fn = lambda: exits.append(True)
+    app.focus_window_fn = lambda: True
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _post_focus(desktop: str) -> tuple[int, dict]:
+        data = json.dumps({"desktop": desktop}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/api/window/focus",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        code_diff, body_diff = _post_focus("Default")
+        assert code_diff == 409
+        assert body_diff["focused"] is False
+        assert body_diff["reason"] == "different_desktop"
+        time.sleep(0.25)
+        assert exits == [True]
+
+        app.desktop_name = "Default"
+        app.focus_window_fn = lambda: False
+        code_nowin, body_nowin = _post_focus("Default")
+        assert code_nowin == 409
+        assert body_nowin["focused"] is False
+        assert body_nowin["reason"] == "no_window"
+
+        app.focus_window_fn = lambda: True
+        code_ok, body_ok = _post_focus("Default")
+        assert code_ok == 200
+        assert body_ok["focused"] is True
+    finally:
+        app.stop()
+
+
+def test_win32_power_monitor_starts_and_stops_cleanly() -> None:
+    if os.name != "nt":
+        return
+    from main import Win32PowerMonitor, _get_win32_desktop_name
+
+    assert isinstance(_get_win32_desktop_name(), str)
+    mon = Win32PowerMonitor(on_event=lambda _r: None)
+    mon.start()
+    try:
+        assert mon._thread is not None and mon._thread.is_alive()
+    finally:
+        mon.stop()
+    assert mon._thread is None
+

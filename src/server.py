@@ -188,8 +188,9 @@ class SidecarApp:
         self.folder_dialog_fn = folder_dialog_fn
         self.file_dialog_fn: Callable[[], str | None] | None = None
         self.save_dialog_fn: Callable[..., str | None] | None = None
-        self.focus_window_fn: Callable[[], None] | None = None
+        self.focus_window_fn: Callable[[], bool | None] | None = None
         self.request_exit_fn: Callable[[], None] | None = None
+        self.desktop_name: str = ""
         self._enable_watchers = bool(enable_watchers)
 
         self._idle_lock = threading.Lock()
@@ -1975,6 +1976,25 @@ class SidecarApp:
             if not self._is_allowed_local_origin():
                 return _json_response({"error": "Forbidden origin"}, status=403)
             body = request.json or {}
+            caller_desktop = str(body.get("desktop") or "").strip()
+            if caller_desktop and self.desktop_name and caller_desktop.lower() != self.desktop_name.lower():
+                def _retire_hidden_instance() -> None:
+                    try:
+                        if callable(self.request_exit_fn):
+                            self.request_exit_fn()
+                        else:
+                            self.stop()
+                    except Exception:
+                        pass
+
+                timer = threading.Timer(0.08, _retire_hidden_instance)
+                timer.daemon = True
+                timer.start()
+                return _json_response(
+                    {"ok": False, "focused": False, "reason": "different_desktop"},
+                    status=409,
+                )
+
             ws_arg = str(body.get("workspace") or "").strip()
             self.wake_from_idle()
             if ws_arg and Path(ws_arg).is_dir():
@@ -1985,11 +2005,13 @@ class SidecarApp:
             focused = False
             if callable(self.focus_window_fn):
                 try:
-                    self.focus_window_fn()
-                    focused = True
+                    res = self.focus_window_fn()
+                    focused = True if res is None else bool(res)
                 except Exception:
                     focused = False
-            return _json_response({"ok": True, "focused": focused})
+            if not focused:
+                return _json_response({"ok": False, "focused": False, "reason": "no_window"}, status=409)
+            return _json_response({"ok": True, "focused": True})
 
         # ---------------- MCP Server Routes ----------------
 
@@ -2294,6 +2316,7 @@ class SidecarApp:
             "http_url": f"http://127.0.0.1:{self.port}",
             "mcp_url": f"http://127.0.0.1:{self.port}/mcp",
             "auth_token": mcp_cfg.get("auth_token", "") if mcp_cfg.get("require_auth") else "",
+            "desktop": self.desktop_name,
         }
         try:
             write_runtime_info(default_runtime_path(self.config.path), info)

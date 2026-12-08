@@ -58,6 +58,37 @@ def _register_win_restart_and_appid() -> None:
         pass
 
 
+def _get_win32_desktop_name() -> str:
+    """Return the active Win32 desktop name for the current thread (e.g. 'Default')."""
+    if os.name != "nt":
+        return ""
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentThreadId.argtypes = []
+        k32.GetCurrentThreadId.restype = wintypes.DWORD
+        u32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+        u32.GetThreadDesktop.restype = wintypes.HANDLE
+        u32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        u32.GetUserObjectInformationW.restype = wintypes.BOOL
+
+        hdesk = u32.GetThreadDesktop(k32.GetCurrentThreadId())
+        if not hdesk:
+            return ""
+        buf = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD(0)
+        ok = u32.GetUserObjectInformationW(hdesk, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed))
+        return str(buf.value or "").strip() if ok else ""
+    except Exception:
+        return ""
+
+
 def _focus_running_instance(workspace_arg: str = "") -> bool:
     """Ask an already-running desktop Sidecar instance to foreground its window."""
     rt_path = default_runtime_path()
@@ -70,12 +101,23 @@ def _focus_running_instance(workspace_arg: str = "") -> bool:
             return False
         req = urllib.request.Request(
             f"{http_url}/api/window/focus",
-            data=json.dumps({"workspace": workspace_arg}, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(
+                {"workspace": workspace_arg, "desktop": _get_win32_desktop_name()},
+                ensure_ascii=False,
+            ).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=1.5) as resp:
-            return 200 <= resp.status < 300
+            if not (200 <= resp.status < 300):
+                return False
+            payload = json.loads(resp.read().decode("utf-8"))
+            return bool(payload.get("focused", False))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            # Running instance lives on a different Win32 desktop or has no window; give it time to exit cleanly.
+            time.sleep(0.8)
+        return False
     except (OSError, urllib.error.URLError, ValueError):
         return False
 
@@ -89,6 +131,8 @@ def _acquire_single_instance_mutex(workspace_arg: str = "") -> bool:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
         k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
         handle = k32.CreateMutexW(None, False, "Local\\RebuttalSidecar_SingleInstance_v1")
         if not handle:
             return True
@@ -128,7 +172,11 @@ class Win32PowerMonitor:
         if os.name != "nt" or not self._thread_id:
             return
         try:
-            u32 = ctypes.windll.user32
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+            u32.PostMessageW.restype = wintypes.BOOL
+            u32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+            u32.PostThreadMessageW.restype = wintypes.BOOL
             if self._hwnd:
                 u32.PostMessageW(wintypes.HWND(self._hwnd), WM_CLOSE, 0, 0)
             u32.PostThreadMessageW(wintypes.DWORD(self._thread_id), WM_QUIT, 0, 0)
@@ -148,8 +196,10 @@ class Win32PowerMonitor:
 
     def _run_message_loop(self) -> None:
         try:
-            u32 = ctypes.windll.user32
-            k32 = ctypes.windll.kernel32
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentThreadId.argtypes = []
+            k32.GetCurrentThreadId.restype = wintypes.DWORD
             self._thread_id = int(k32.GetCurrentThreadId())
 
             lresult_t = ctypes.c_ssize_t
@@ -171,8 +221,37 @@ class Win32PowerMonitor:
                     ("lpszClassName", wintypes.LPCWSTR),
                 ]
 
+            k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            k32.GetModuleHandleW.restype = wintypes.HMODULE
             u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
             u32.DefWindowProcW.restype = lresult_t
+            u32.DestroyWindow.argtypes = [wintypes.HWND]
+            u32.DestroyWindow.restype = wintypes.BOOL
+            u32.PostQuitMessage.argtypes = [ctypes.c_int]
+            u32.PostQuitMessage.restype = None
+            u32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+            u32.RegisterClassW.restype = wintypes.ATOM
+            u32.CreateWindowExW.argtypes = [
+                wintypes.DWORD,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.HWND,
+                wintypes.HMENU,
+                wintypes.HINSTANCE,
+                wintypes.LPVOID,
+            ]
+            u32.CreateWindowExW.restype = wintypes.HWND
+            u32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+            u32.GetMessageW.restype = wintypes.BOOL
+            u32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            u32.TranslateMessage.restype = wintypes.BOOL
+            u32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            u32.DispatchMessageW.restype = lresult_t
 
             def _wnd_proc(hwnd, msg, wparam, lparam):
                 if msg == WM_POWERBROADCAST and wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
@@ -198,7 +277,7 @@ class Win32PowerMonitor:
             wc.lpszClassName = cls_name
             u32.RegisterClassW(ctypes.byref(wc))
 
-            hwnd_message = wintypes.HWND(-3)
+            hwnd_message = wintypes.HWND(ctypes.c_void_p(-3).value)
             hwnd = u32.CreateWindowExW(0, cls_name, "RebuttalSidecarPowerMonitor", 0, 0, 0, 0, 0, hwnd_message, None, hinst, None)
             self._hwnd = int(hwnd) if hwnd else 0
             self._ready.set()
@@ -520,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         web_dir=web_dir,
         initial_workspace=args.workspace,
     )
+    app.desktop_name = _get_win32_desktop_name()
     port = app.start(host="127.0.0.1", port=args.port)
     url = f"http://127.0.0.1:{port}"
 
@@ -630,40 +710,52 @@ def main(argv: list[str] | None = None) -> int:
             file_types=file_types,
         )
 
-    def _focus_desktop_window() -> None:
+    def _focus_desktop_window() -> bool:
         if not window_holder:
-            return
+            return False
         win = window_holder[0]
 
-        def _bring_front() -> None:
+        def _bring_front() -> bool:
             try:
                 import System.Windows.Forms as WinForms
                 from webview.platforms.winforms import BrowserView
 
                 form = BrowserView.instances.get(win.uid)
-                if form is None:
-                    return
+                if form is None or bool(getattr(form, "IsDisposed", False)):
+                    return False
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.IsWindow.argtypes = [wintypes.HWND]
+                u32.IsWindow.restype = wintypes.BOOL
+                u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                u32.SetForegroundWindow.restype = wintypes.BOOL
+                hwnd_val = int(form.Handle.ToInt64())
+                if not hwnd_val or not u32.IsWindow(wintypes.HWND(hwnd_val)):
+                    return False
                 if form.WindowState == WinForms.FormWindowState.Minimized:
                     form.WindowState = WinForms.FormWindowState.Normal
                 form.Show()
                 form.Activate()
                 form.TopMost = True
                 form.TopMost = False
-                ctypes.windll.user32.SetForegroundWindow(form.Handle.ToInt32())
+                u32.SetForegroundWindow(wintypes.HWND(hwnd_val))
+                return True
             except Exception:
-                pass
+                return False
 
         try:
             from System import Action
             from webview.platforms.winforms import BrowserView
 
             form = BrowserView.instances.get(win.uid)
-            if form is not None and form.InvokeRequired:
-                form.Invoke(Action(_bring_front))
-                return
+            if form is None or bool(getattr(form, "IsDisposed", False)):
+                return False
+            if form.InvokeRequired:
+                box = [False]
+                form.Invoke(Action(lambda: box.__setitem__(0, _bring_front())))
+                return bool(box[0])
         except Exception:
             pass
-        _bring_front()
+        return _bring_front()
 
     app.folder_dialog_fn = choose_folder
     app.file_dialog_fn = choose_image_file
