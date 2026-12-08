@@ -142,6 +142,69 @@ DEFAULT_TERMINAL_SETTINGS: dict = {
 VALID_TERMINAL_SHELLS = ("auto", "pwsh", "powershell", "cmd")
 VALID_CLOSE_ACTIONS = ("ask", "minimize", "exit")
 
+WINDOWS_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_RUN_VALUE_NAME = "RebuttalSidecar"
+
+
+def _autostart_command_line() -> str:
+    """Resolve the executable command stored in HKCU Run when auto-start is enabled."""
+    exe = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False) or exe.name.lower().startswith("rebuttalsidecar"):
+        return f'"{exe}"'
+    main_script = Path(__file__).resolve().parent / "main.py"
+    pythonw = exe.with_name("pythonw.exe")
+    runner = pythonw if pythonw.is_file() else exe
+    return f'"{runner}" "{main_script}"'
+
+
+def get_windows_autostart_enabled(
+    subkey: str = WINDOWS_RUN_SUBKEY,
+    value_name: str = WINDOWS_RUN_VALUE_NAME,
+) -> bool:
+    """Return True if the current-user Windows Startup Run entry is configured."""
+    if os.name != "nt":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, value_name)
+            return bool(str(value or "").strip())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+
+
+def set_windows_autostart(
+    enabled: bool,
+    command: str | None = None,
+    subkey: str = WINDOWS_RUN_SUBKEY,
+    value_name: str = WINDOWS_RUN_VALUE_NAME,
+) -> dict:
+    """Enable or disable per-user Windows auto-start purely via in-process winreg (no reg.exe/PowerShell)."""
+    if os.name != "nt":
+        return {"enabled": False, "supported": False, "command": "", "message": "仅支持 Windows 开机自启"}
+
+    import winreg
+
+    flag = bool(enabled)
+    if flag:
+        cmd = str(command or _autostart_command_line()).strip()
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, cmd)
+        return {"enabled": True, "supported": True, "command": cmd, "message": "已开启开机自动启动"}
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            try:
+                winreg.DeleteValue(key, value_name)
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
+    return {"enabled": False, "supported": True, "command": "", "message": "已关闭开机自动启动"}
+
 
 def _normalize_patent_history_item(raw: dict) -> dict | None:
     path_str = str(raw.get("path", "")).strip()
@@ -281,6 +344,7 @@ class AppConfig:
             "active_workbench": "paper",
             "close_action": "ask",
             "auto_check_update": True,
+            "auto_start": False,
             "modules": dict(DEFAULT_MODULE_PREFS),
             "last_workspace": "",
             "recent_workspaces": [],
@@ -329,6 +393,7 @@ class AppConfig:
             "active_workbench": wb if wb in ("paper", "patent") else "paper",
             "close_action": ca if ca in VALID_CLOSE_ACTIONS else "ask",
             "auto_check_update": bool(raw.get("auto_check_update", True)),
+            "auto_start": bool(raw.get("auto_start", False)),
             "modules": _normalize_module_prefs(raw.get("modules")),
             "last_workspace": str(raw.get("last_workspace", "")),
             "recent_workspaces": [item["path"] for item in history][:10],
@@ -544,6 +609,16 @@ class AppConfig:
     def set_auto_check_update(self, enabled: bool) -> bool:
         val = bool(enabled)
         self.data["auto_check_update"] = val
+        self.save()
+        return val
+
+    @property
+    def auto_start(self) -> bool:
+        return bool(self.data.get("auto_start", False))
+
+    def set_auto_start(self, enabled: bool) -> bool:
+        val = bool(enabled)
+        self.data["auto_start"] = val
         self.save()
         return val
 

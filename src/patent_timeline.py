@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import calendar
+import ctypes
 import json
 import os
 import smtplib
 import sys
 import threading
 import time
+from ctypes import wintypes
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable
-from xml.sax.saxutils import escape as xml_escape
 
 from config import AppConfig
 from proc_utils import run_cmd
@@ -366,47 +367,197 @@ def _send_notify_icon_balloon(title: str, body: str) -> bool:
         return False
 
 
-def send_windows_toast(title: str, body: str, icon_path: Path | None = None) -> bool:
-    """Display native Windows 10/11 Toast notification bound to AppUserModelID, non-blocking."""
+def _resolve_notify_icon_path(icon_path: Path | None = None) -> Path | None:
+    """Locate the application .ico file for native Win32 desktop notifications."""
+    if icon_path is not None and icon_path.is_file():
+        return icon_path
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "assets" / "icon.ico")
+    candidates.append(Path(__file__).resolve().parent.parent / "assets" / "icon.ico")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _send_win32_shell_notify(
+    title: str,
+    body: str,
+    icon_path: Path | None = None,
+    linger_sec: float = 3.5,
+) -> bool:
+    """Show a native in-process Windows desktop notification via Shell_NotifyIconW (zero child processes)."""
     if os.name != "nt":
         return False
 
-    app_id = APP_USER_MODEL_ID
-    safe_title = xml_escape(title[:80])
-    safe_body = xml_escape(body[:280])
-    logo_xml = ""
-    if icon_path is not None and icon_path.is_file():
-        logo_uri = xml_escape(icon_path.resolve().as_uri())
-        logo_xml = f'<image placement="appLogoOverride" src="{logo_uri}"/>'
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
 
-    toast_xml = (
-        f'<toast><visual><binding template="ToastGeneric">'
-        f"{logo_xml}"
-        f"<text>{safe_title}</text>"
-        f"<text>{safe_body}</text>"
-        f"</binding></visual></toast>"
-    )
-    ps_script = (
-        "$ErrorActionPreference = 'Stop'; "
-        "$xmlDoc = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::New(); "
-        "$xmlDoc.LoadXml($env:RS_TOAST_XML); "
-        "$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::New($xmlDoc); "
-        "$notifier = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::CreateToastNotifier($env:RS_TOAST_APPID); "
-        "$notifier.Show($toast)"
-    )
-    env = dict(os.environ)
-    env["RS_TOAST_APPID"] = app_id
-    env["RS_TOAST_XML"] = toast_xml
-    try:
-        res = run_cmd(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
-            timeout=6,
-            env=env,
-        )
-        if res.returncode == 0:
-            return True
-    except Exception:
-        pass
+    class _NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("hWnd", wintypes.HWND),
+            ("uID", wintypes.UINT),
+            ("uFlags", wintypes.UINT),
+            ("uCallbackMessage", wintypes.UINT),
+            ("hIcon", wintypes.HICON),
+            ("szTip", ctypes.c_wchar * 128),
+            ("dwState", wintypes.DWORD),
+            ("dwStateMask", wintypes.DWORD),
+            ("szInfo", ctypes.c_wchar * 256),
+            ("uTimeoutOrVersion", wintypes.UINT),
+            ("szInfoTitle", ctypes.c_wchar * 64),
+            ("dwInfoFlags", wintypes.DWORD),
+            ("guidItem", _GUID),
+            ("hBalloonIcon", wintypes.HICON),
+        ]
+
+    NIM_ADD = 0x00000000
+    NIM_DELETE = 0x00000002
+    NIF_ICON = 0x00000002
+    NIF_TIP = 0x00000004
+    NIF_INFO = 0x00000010
+    NIIF_INFO = 0x00000001
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x0010
+    LR_DEFAULTSIZE = 0x0040
+    IDI_INFORMATION = 32516
+
+    done_event = threading.Event()
+    result = {"ok": False}
+    resolved_icon = _resolve_notify_icon_path(icon_path)
+    safe_title = str(title or "Rebuttal Sidecar")[:63]
+    safe_body = str(body or "")[:255]
+
+    def _worker() -> None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+        user32.LoadIconW.restype = wintypes.HICON
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(_NOTIFYICONDATAW)]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+        hwnd = None
+        hicon = None
+        owns_icon = False
+        added = False
+        nid = _NOTIFYICONDATAW()
+        try:
+            hwnd = user32.CreateWindowExW(
+                0,
+                "STATIC",
+                "RebuttalSidecarNotify",
+                0,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            if not hwnd:
+                return
+
+            if resolved_icon is not None:
+                hicon = user32.LoadImageW(
+                    None,
+                    str(resolved_icon),
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                )
+                if hicon:
+                    owns_icon = True
+            if not hicon:
+                hicon = user32.LoadIconW(None, ctypes.c_void_p(IDI_INFORMATION))
+
+            nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+            nid.hWnd = hwnd
+            nid.uID = 1001
+            nid.uFlags = NIF_ICON | NIF_TIP | NIF_INFO
+            nid.hIcon = hicon
+            nid.szTip = "Rebuttal Sidecar"
+            nid.szInfoTitle = safe_title
+            nid.szInfo = safe_body
+            nid.dwInfoFlags = NIIF_INFO
+
+            added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid)))
+            result["ok"] = added
+        except Exception:
+            result["ok"] = False
+        finally:
+            done_event.set()
+
+        if added:
+            try:
+                time.sleep(max(0.2, float(linger_sec)))
+            finally:
+                try:
+                    shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+                except Exception:
+                    pass
+
+        if hwnd:
+            try:
+                user32.DestroyWindow(hwnd)
+            except Exception:
+                pass
+        if hicon and owns_icon:
+            try:
+                user32.DestroyIcon(hicon)
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=_worker, name="win32-notify-balloon", daemon=True)
+    thread.start()
+    done_event.wait(timeout=3.0)
+    return bool(result["ok"])
+
+
+def send_windows_toast(title: str, body: str, icon_path: Path | None = None) -> bool:
+    """Display native Windows desktop notification in-process without spawning PowerShell."""
+    if os.name != "nt":
+        return False
+    if _send_win32_shell_notify(title, body, icon_path=icon_path):
+        return True
     return _send_notify_icon_balloon(title, body)
 
 

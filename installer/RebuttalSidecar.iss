@@ -283,3 +283,11 @@ begin
     WriteFeaturesManifest();
   end;
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'RebuttalSidecar');
+  end;
+end;

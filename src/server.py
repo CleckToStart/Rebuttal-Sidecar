@@ -24,7 +24,12 @@ from bottle import Bottle, HTTPResponse, request, response
 from bilingual_manager import export_bilingual_markdown, load_bilingual_state, save_bilingual_translations
 from companion_templates import COMPANION_TEMPLATES, create_companion_file, read_companion_content
 from paper_insights import analyze_paper_insights
-from config import APP_VERSION, AppConfig
+from config import (
+    APP_VERSION,
+    AppConfig,
+    get_windows_autostart_enabled,
+    set_windows_autostart,
+)
 from updater import UpdateManager
 from demo_workspace import ensure_demo_workspace
 from diff_engine import (
@@ -826,6 +831,8 @@ class SidecarApp:
                     "active_workbench": self.config.active_workbench,
                     "close_action": self.config.close_action,
                     "auto_check_update": self.config.auto_check_update,
+                    "auto_start": get_windows_autostart_enabled() if os.name == "nt" else self.config.auto_start,
+                    "auto_start_supported": os.name == "nt",
                     "updater": self.updater.get_status(),
                     "features": self.get_features_payload(),
                     "patent_alerts": collect_all_patent_alerts(self.config) if self.is_module_enabled("patent") else [],
@@ -926,6 +933,26 @@ class SidecarApp:
             enabled = self.config.set_auto_check_update(bool(body.get("auto_check_update", True)))
             self.broker.publish("SETTINGS_UPDATED", {"auto_check_update": enabled})
             return _json_response({"auto_check_update": enabled})
+
+        @app.put("/api/settings/autostart")
+        def put_settings_autostart():
+            if not self._is_allowed_local_origin():
+                return _json_response({"error": "Forbidden origin"}, status=403)
+            body = request.json or {}
+            enabled = bool(body.get("auto_start", False))
+            try:
+                res = set_windows_autostart(enabled)
+            except OSError as exc:
+                return _json_response({"error": f"设置开机自启失败: {exc}"}, status=500)
+            actual = self.config.set_auto_start(bool(res.get("enabled", False)))
+            self.broker.publish("SETTINGS_UPDATED", {"auto_start": actual})
+            return _json_response(
+                {
+                    "auto_start": actual,
+                    "supported": bool(res.get("supported", False)),
+                    "message": str(res.get("message", "")),
+                }
+            )
 
         @app.get("/api/updater/status")
         def get_updater_status():

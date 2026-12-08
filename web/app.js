@@ -235,6 +235,8 @@ function sidecarApp() {
     confirmModal: { open: false, title: "", message: "", confirmText: "确认", onConfirm: null },
     inlineConfirm: { open: false, x: 0, y: 0, onConfirm: null },
     closeAction: "ask",
+    autoStart: false,
+    autoStartSupported: true,
     showCloseConfirmModal: false,
     closeRememberChoice: false,
 
@@ -717,6 +719,9 @@ function sidecarApp() {
         }
         if (typeof data.auto_check_update === "boolean") {
           this.autoCheckUpdate = data.auto_check_update;
+        }
+        if (typeof data.auto_start === "boolean") {
+          this.autoStart = data.auto_start;
         }
       });
       es.addEventListener("UPDATE_STATUS", (e) => {
@@ -1288,6 +1293,8 @@ function sidecarApp() {
       this.settings = data.compiler;
       this.isDesktopShell = Boolean(data.desktop_shell);
       this.closeAction = data.close_action || "ask";
+      this.autoStart = Boolean(data.auto_start);
+      this.autoStartSupported = data.auto_start_supported !== false;
       this.autoCheckUpdate = data.auto_check_update !== false;
       if (data.updater) this.updaterStatus = { ...this.updaterStatus, ...data.updater };
       if (data.features) this.features = data.features;
@@ -1407,6 +1414,20 @@ function sidecarApp() {
         this.autoCheckUpdate = Boolean(res.auto_check_update);
         this.showToast(this.autoCheckUpdate ? "已开启启动时自动检查更新" : "已关闭启动时自动检查更新");
       } catch (err) {
+        this.showToast(err.message);
+      }
+    },
+
+    async toggleAutoStart(val) {
+      try {
+        const res = await apiJson("/api/settings/autostart", {
+          method: "PUT",
+          body: JSON.stringify({ auto_start: Boolean(val) }),
+        });
+        this.autoStart = Boolean(res.auto_start);
+        this.showToast(res.message || (this.autoStart ? "已开启开机自动启动" : "已关闭开机自动启动"));
+      } catch (err) {
+        await this.loadSettings().catch(() => {});
         this.showToast(err.message);
       }
     },

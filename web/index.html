@@ -2333,6 +2333,10 @@
                   <input type="checkbox" x-model="compilerForm.miktex_auto_install" />
                   <span>允许 MiKTeX 自动安装缺失宏包</span>
                 </label>
+                <label class="checkbox-label" x-show="autoStartSupported">
+                  <input type="checkbox" :checked="autoStart" @change="toggleAutoStart($event.target.checked)" />
+                  <span>开机自动启动 Rebuttal Sidecar（默认关闭）</span>
+                </label>
               </div>
             </div>
 
@@ -3080,6 +3084,12 @@
                 <option value="minimize">默认最小化窗口</option>
                 <option value="exit">直接退出软件</option>
               </select>
+            </div>
+            <div class="form-field form-full" x-show="autoStartSupported">
+              <label class="checkbox-label">
+                <input type="checkbox" :checked="autoStart" @change="toggleAutoStart($event.target.checked)" />
+                <span>开机自动启动 Rebuttal Sidecar（默认关闭）</span>
+              </label>
             </div>
           </div>
         </div>

@@ -6,11 +6,12 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from config import AppConfig
+from config import AppConfig, get_windows_autostart_enabled, set_windows_autostart
 from patent_timeline import (
     APP_USER_MODEL_ID,
     PowerAwareReminderScheduler,
@@ -170,6 +171,92 @@ def test_close_action_preference_persistence_and_api(tmp_path: Path, monkeypatch
 
         r_bad = _req("PUT", "/api/settings/close-action", {"close_action": "invalid_val"})
         assert r_bad["close_action"] == "ask"
+    finally:
+        app.stop()
+
+
+def test_no_hidden_powershell_or_implicit_boot_restart() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    patent_timeline_src = (repo_root / "src" / "patent_timeline.py").read_text(encoding="utf-8")
+    main_src = (repo_root / "src" / "main.py").read_text(encoding="utf-8")
+
+    assert "powershell.exe" not in patent_timeline_src.lower()
+    assert "-windowstyle" not in patent_timeline_src.lower()
+    assert "RegisterApplicationRestart" not in main_src
+
+
+def test_windows_autostart_registry_and_api(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+
+    if os.name == "nt":
+        import winreg
+
+        test_subkey = r"Software\RebuttalSidecar_TestRun"
+        try:
+            assert get_windows_autostart_enabled(subkey=test_subkey, value_name="TestVal") is False
+            res_on = set_windows_autostart(True, command='"C:\\Test\\App.exe"', subkey=test_subkey, value_name="TestVal")
+            assert res_on["enabled"] is True
+            assert res_on["supported"] is True
+            assert get_windows_autostart_enabled(subkey=test_subkey, value_name="TestVal") is True
+
+            res_off = set_windows_autostart(False, subkey=test_subkey, value_name="TestVal")
+            assert res_off["enabled"] is False
+            assert get_windows_autostart_enabled(subkey=test_subkey, value_name="TestVal") is False
+        finally:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_subkey)
+            except OSError:
+                pass
+
+    fake_state = {"enabled": False}
+    monkeypatch.setattr("server.get_windows_autostart_enabled", lambda: fake_state["enabled"])
+
+    def _fake_set_autostart(enabled: bool) -> dict:
+        fake_state["enabled"] = bool(enabled)
+        return {
+            "enabled": fake_state["enabled"],
+            "supported": True,
+            "command": '"C:\\Test\\RebuttalSidecar.exe"' if fake_state["enabled"] else "",
+            "message": "已开启开机自动启动" if fake_state["enabled"] else "已关闭开机自动启动",
+        }
+
+    monkeypatch.setattr("server.set_windows_autostart", _fake_set_autostart)
+
+    cfg_path = tmp_path / "cfg_autostart.json"
+    cfg = AppConfig(cfg_path)
+    app = SidecarApp(config=cfg, enable_watchers=False)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+
+    def _req(method: str, path: str, body: dict | None = None, origin: str | None = None) -> tuple[int, dict]:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        if origin is not None:
+            headers["Origin"] = origin
+        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        code0, st0 = _req("GET", "/api/settings")
+        assert code0 == 200
+        assert st0["auto_start"] is False
+
+        code_on, r_on = _req("PUT", "/api/settings/autostart", {"auto_start": True})
+        assert code_on == 200
+        assert r_on["auto_start"] is True
+        assert AppConfig(cfg_path).auto_start is True
+
+        code_off, r_off = _req("PUT", "/api/settings/autostart", {"auto_start": False})
+        assert code_off == 200
+        assert r_off["auto_start"] is False
+        assert AppConfig(cfg_path).auto_start is False
+
+        code_bad, _ = _req("PUT", "/api/settings/autostart", {"auto_start": True}, origin="https://evil.example")
+        assert code_bad == 403
     finally:
         app.stop()
 

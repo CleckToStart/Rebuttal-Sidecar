@@ -49,18 +49,11 @@ def _enable_crash_capture() -> None:
 
 
 def _register_win_restart_and_appid() -> None:
-    """Bind Windows AppUserModelID for Toast notifications and register crash auto-restart."""
+    """Bind Windows AppUserModelID for native notifications without implicit boot auto-restart."""
     if os.name != "nt":
         return
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
-    except Exception:
-        pass
-    try:
-        k32 = ctypes.windll.kernel32
-        k32.RegisterApplicationRestart.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
-        k32.RegisterApplicationRestart.restype = ctypes.c_long
-        k32.RegisterApplicationRestart("", 0)
     except Exception:
         pass
 
