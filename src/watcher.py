@@ -12,6 +12,7 @@ from watchdog.observers import Observer
 
 SOURCE_SUFFIXES = {".tex", ".bib", ".cls", ".sty", ".bst"}
 TODO_FILENAME = ".rebuttal_todo.json"
+RESEARCH_DOC_FILENAMES = {"master_design.md", "claims_ledger.md", "todo.md"}
 IGNORED_DIR_PARTS = {".git", "__pycache__", "_sidecar_cache", "node_modules", ".venv", "latex_templates", "figure_edit", "datas"}
 
 
@@ -48,6 +49,24 @@ class _Handler(FileSystemEventHandler):
             self._owner.handle_path(Path(dest))
 
 
+class _DocsHandler(FileSystemEventHandler):
+    def __init__(self, owner: "ManuscriptWatcher") -> None:
+        self._owner = owner
+
+    def on_modified(self, event: FileSystemEvent) -> None:
+        if not event.is_directory:
+            self._owner.handle_docs_path(Path(event.src_path))
+
+    def on_created(self, event: FileSystemEvent) -> None:
+        if not event.is_directory:
+            self._owner.handle_docs_path(Path(event.src_path))
+
+    def on_moved(self, event: FileSystemEvent) -> None:
+        dest = getattr(event, "dest_path", None)
+        if not event.is_directory and dest:
+            self._owner.handle_docs_path(Path(dest))
+
+
 class ManuscriptWatcher:
     """Watches active manuscript sources and .rebuttal_todo.json with debouncing."""
 
@@ -57,15 +76,18 @@ class ManuscriptWatcher:
         on_source_dirty: Callable[[str, str], None],
         on_todo_changed: Callable[[str], None],
         was_self_todo_write: Callable[[Path], bool],
+        on_research_docs_changed: Callable[[str], None] | None = None,
     ) -> None:
         self._on_auto_compile = on_auto_compile
         self._on_source_dirty = on_source_dirty
         self._on_todo_changed = on_todo_changed
         self._was_self_todo_write = was_self_todo_write
+        self._on_research_docs_changed = on_research_docs_changed
 
         self._lock = threading.Lock()
         self._observer: Observer | None = None
         self._manuscripts_dir: Path | None = None
+        self._docs_dir: Path | None = None
         self._active_manuscript: str = ""
         self.auto_compile: bool = False
         self.debounce_ms: int = 800
@@ -73,6 +95,7 @@ class ManuscriptWatcher:
         self._compile_timer: threading.Timer | None = None
         self._dirty_timer: threading.Timer | None = None
         self._todo_timer: threading.Timer | None = None
+        self._docs_timer: threading.Timer | None = None
 
     def _cancel_timer(self, timer: threading.Timer | None) -> None:
         if timer is not None:
@@ -84,13 +107,16 @@ class ManuscriptWatcher:
         active_manuscript: str,
         auto_compile: bool,
         debounce_ms: int,
+        docs_dir: Path | None = None,
     ) -> None:
         need_restart = False
         with self._lock:
             resolved = manuscripts_dir.resolve() if manuscripts_dir else None
-            if resolved != self._manuscripts_dir:
+            resolved_docs = docs_dir.resolve() if docs_dir else None
+            if resolved != self._manuscripts_dir or resolved_docs != self._docs_dir:
                 need_restart = True
                 self._manuscripts_dir = resolved
+                self._docs_dir = resolved_docs
             self._active_manuscript = active_manuscript
             self.auto_compile = bool(auto_compile)
             self.debounce_ms = max(200, int(debounce_ms))
@@ -122,9 +148,14 @@ class ManuscriptWatcher:
             self._observer.join(timeout=2)
             self._observer = None
 
-        if self._manuscripts_dir and self._manuscripts_dir.is_dir():
+        watch_ms = bool(self._manuscripts_dir and self._manuscripts_dir.is_dir())
+        watch_docs = bool(self._docs_dir and self._docs_dir.is_dir() and callable(self._on_research_docs_changed))
+        if watch_ms or watch_docs:
             observer = Observer(timeout=0.1)
-            observer.schedule(_Handler(self), str(self._manuscripts_dir), recursive=True)
+            if watch_ms:
+                observer.schedule(_Handler(self), str(self._manuscripts_dir), recursive=True)
+            if watch_docs and self._docs_dir != self._manuscripts_dir:
+                observer.schedule(_DocsHandler(self), str(self._docs_dir), recursive=False)
             observer.daemon = True
             observer.start()
             self._observer = observer
@@ -134,13 +165,30 @@ class ManuscriptWatcher:
             self._cancel_timer(self._compile_timer)
             self._cancel_timer(self._dirty_timer)
             self._cancel_timer(self._todo_timer)
+            self._cancel_timer(self._docs_timer)
             self._compile_timer = None
             self._dirty_timer = None
             self._todo_timer = None
+            self._docs_timer = None
         if self._observer is not None:
             self._observer.stop()
             self._observer.join(timeout=2)
             self._observer = None
+
+    def handle_docs_path(self, raw_path: Path) -> None:
+        with self._lock:
+            docs_dir = self._docs_dir
+            cb = self._on_research_docs_changed
+        if not docs_dir or not callable(cb):
+            return
+        path = raw_path.resolve()
+        if path.name.endswith(".tmp") or path.name not in RESEARCH_DOC_FILENAMES or path.parent != docs_dir:
+            return
+        with self._lock:
+            self._cancel_timer(self._docs_timer)
+            self._docs_timer = threading.Timer(0.4, cb, args=(path.name,))
+            self._docs_timer.daemon = True
+            self._docs_timer.start()
 
     def handle_path(self, raw_path: Path) -> None:
         with self._lock:

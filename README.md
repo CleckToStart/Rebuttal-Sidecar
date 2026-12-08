@@ -129,7 +129,7 @@ python -m venv .venv
 > 当桌面端已在运行时，`--mcp` 会自动复用桌面端 HTTP `/mcp` 端点（避免重复启动文件监听与状态冲突）；软件未启动时，`--mcp` 会自动以轻量独立模式完成所有读写、快照与 Word/Diff 操作。
 
 <details>
-<summary>查看完整 20 个内置 MCP 工具列表</summary>
+<summary>查看完整 23 个内置 MCP 工具列表</summary>
 
 | 工具名称 | 所属工作台 | 功能说明 |
 | :--- | :---: | :--- |
@@ -141,6 +141,8 @@ python -m venv .venv
 | `save_research_doc` | 论文 | 原子写入或按规范模板初始化 `docs/` 下科研三文档并同步刷新前端 |
 | `get_bilingual_segments` | 论文 | 抽取结构化英文 LaTeX 段落（含哈希与翻译状态），供 AI 逐段翻译 |
 | `save_bilingual_translation` | 论文 | 回写段落中文译文、生成标准中文稿 `<entry>_zh.md` 并刷新中英对照视图 |
+| `audit_paper_insights` | 论文 | 供 AI 执行第一层静态体检快筛（正附录参数/表格统计/AI 腔/台账对齐），排查误报或真问题 |
+| `resolve_insight_finding` | 论文 | 由 AI 将核查确认的静态误报归档消除（持久化于 `.rebuttal_insights_override.json`） |
 | `list_review_todos` | 论文 | 读取审稿意见看板列表，支持按审稿人与处理状态筛选 |
 | `upsert_review_todo` | 论文 | 新增或更新 `.rebuttal_todo.json` 审稿意见条目与回复草稿 |
 | `delete_review_todo` | 论文 | 删除指定 ID 的审稿意见条目 |

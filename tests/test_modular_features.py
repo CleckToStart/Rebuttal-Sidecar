@@ -100,8 +100,8 @@ def test_paper_only_server_and_mcp_pruning(tmp_path: Path) -> None:
 
         tools = _rpc(f"{base}/mcp", 1, "tools/list")["tools"]
         tool_names = {t["name"] for t in tools}
-        assert len(tools) == 14
-        assert {"trigger_latex_compile", "read_research_doc", "save_research_doc", "get_bilingual_segments", "save_bilingual_translation", "link_review_diff_hunks"} <= tool_names
+        assert len(tools) == 16
+        assert {"trigger_latex_compile", "read_research_doc", "save_research_doc", "get_bilingual_segments", "save_bilingual_translation", "link_review_diff_hunks", "audit_paper_insights", "resolve_insight_finding"} <= tool_names
         assert "get_patent_overview" not in tool_names
         open_proj = next(t for t in tools if t["name"] == "open_project")
         assert open_proj["inputSchema"]["properties"]["kind"]["enum"] == ["paper"]
@@ -174,7 +174,7 @@ def test_patent_only_and_live_module_toggling(tmp_path: Path) -> None:
         assert code == 200
         assert restored["features"]["enabled"] == {"paper": True, "patent": True}
         tools = _rpc(f"{base2}/mcp", 3, "tools/list")["tools"]
-        assert len(tools) == 21
+        assert len(tools) == 23
     finally:
         app_full.stop()
 

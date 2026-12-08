@@ -75,6 +75,7 @@
 
 本技能基于本地文件审阅与 LaTeX CLI 检查可 **100% 独立使用**；接入 `rebuttal-sidecar` MCP 后：
 - 调用 `list_paper_manuscripts` 查看活跃稿件、附属文件与对比基线。
+- 调用 `audit_paper_insights` 获取第一层确定性快筛候选清单（正附录参数差值、附录表格统计防御、AI 腔词与台账对齐）；逐条核对 `.tex` 源码，发现真问题直接修复，若确认为静态规则误报则调用 `resolve_insight_finding(finding_id=..., action="dismiss", reason=...)` 消解归档。
 - 调用 `read_research_doc`（`key="claims_ledger"`）逐行核对正文与附录数值是否与台账一致。
 - 调用 `trigger_latex_compile` 执行干净沙盒编译并直接获取结构化报错行（`log_tail` / `errors`）。
 - 调用 `save_research_doc`（`key="todo"`）将 Track 1（`P0 [Main]`）核心阻断项与 Track 2（`P1 [Appendix]`）一致性修补项清晰分流记录进 `docs/todo.md`，便于后续返修与 `latexdiff` 核验。

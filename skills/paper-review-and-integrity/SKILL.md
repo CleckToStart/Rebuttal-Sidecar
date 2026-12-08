@@ -84,6 +84,7 @@ Verify the submission package before generating final PDF/archives:
 This skill works **100% standalone** via file inspection and LaTeX CLI checks. If `rebuttal-sidecar` MCP is connected:
 
 - Call `list_paper_manuscripts` to inspect the active submission directory, companions, and baselines.
+- Call `audit_paper_insights` to pull layer-1 static fast-screen findings (main/appendix parameter diffs, appendix table stats, AI-tell buzzwords, and `claims_ledger.md` alignment); verify each item directly against the `.tex` source, fix real defects, and call `resolve_insight_finding(finding_id=..., action="dismiss", reason=...)` for confirmed false positives.
 - Call `read_research_doc` (`key="claims_ledger"`) to audit main-body and appendix numbers/hyperparameters against the project ledger.
 - Call `trigger_latex_compile` to verify clean compilation and inspect parsed error lines (`log_tail` / `errors`) without cluttering the manuscript directory.
 - Call `save_research_doc` (`key="todo"`) to log Track 1 (`P0 [Main]`) blockers separately from Track 2 (`P1 [Appendix]`) consistency fixes into `docs/todo.md` so `latexdiff` verification stays prioritized.

@@ -154,7 +154,10 @@
                   <div class="codex-tree">
                     <div class="tree-group-head">
                       <span>科研三文档 (docs/)</span>
-                      <button class="tree-add-btn" @click="openResearchDocModal('master_design')" title="查看或初始化 docs/ 三文档">管理</button>
+                      <div style="display:inline-flex;align-items:center;gap:4px;">
+                        <button class="tree-add-btn" @click="refreshResearchDocsList()" title="手动读取最新 docs/ 状态">↻</button>
+                        <button class="tree-add-btn" @click="openResearchDocModal('master_design')" title="查看或初始化 docs/ 三文档">管理</button>
+                      </div>
                     </div>
                     <template x-for="rdoc in (workspace.research_docs || [])" :key="rdoc.key">
                       <button
@@ -973,24 +976,72 @@
                       <div class="insights-pane">
                         <div class="insights-topbar">
                           <div class="tabs-pill">
-                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'overview' }" @click="insightsSubTab = 'overview'">全景体检</button>
-                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'claims' }" @click="insightsSubTab = 'claims'">主张溯源矩阵</button>
-                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'appendix' }" @click="insightsSubTab = 'appendix'">附录偏置雷达</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'overview' }" @click="insightsSubTab = 'overview'">全景驾驶舱</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'board' }" @click="insightsSubTab = 'board'">台账与待办看板</button>
+                            <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'appendix' }" @click="insightsSubTab = 'appendix'">结构与修改热度</button>
                             <button type="button" class="tab-pill" :class="{ active: insightsSubTab === 'rebuttal' }" @click="insightsSubTab = 'rebuttal'">返修透视镜</button>
                           </div>
-                          <button type="button" class="btn btn-soft btn-sm" @click="loadPaperInsights()" :disabled="insightsLoading" x-text="insightsLoading ? '分析中...' : '↻ 刷新洞察'"></button>
+                          <button type="button" class="btn btn-soft btn-sm" @click="loadPaperInsights()" :disabled="insightsLoading" x-text="insightsLoading ? '分析中...' : '↻ 读取最新'"></button>
                         </div>
 
                         <template x-if="insightsLoading && !paperInsights">
                           <div class="empty-hint" style="padding:28px;text-align:center;">正在聚合论文多维洞察数据...</div>
                         </template>
 
-                        <!-- Subtab 1: Pre-Flight Readiness & Multi-Submission Evolution -->
+                        <!-- Subtab 1: Cockpit Overview & Milestone Tree -->
                         <template x-if="paperInsights && insightsSubTab === 'overview'">
                           <div class="insights-section-stack">
+                            <div class="cockpit-hud">
+                              <div class="cockpit-gauge-card">
+                                <div class="cockpit-ring">
+                                  <svg viewBox="0 0 64 64">
+                                    <circle class="cockpit-ring-track" cx="32" cy="32" r="26"></circle>
+                                    <circle
+                                      class="cockpit-ring-fill"
+                                      cx="32"
+                                      cy="32"
+                                      r="26"
+                                      stroke-dasharray="163.36"
+                                      :stroke-dashoffset="cockpitRingOffset()"
+                                      :style="'stroke:' + cockpitRingColor()"
+                                    ></circle>
+                                  </svg>
+                                  <div class="cockpit-ring-val" x-text="cockpitScore() + '%'"></div>
+                                </div>
+                                <div class="cockpit-gauge-meta">
+                                  <strong>投稿就绪驾驶舱</strong>
+                                  <span x-text="paperInsights.manuscript + ' · ' + paperInsights.entry_tex"></span>
+                                  <span x-text="'已通过 ' + cockpitPassCount() + ' / ' + (paperInsights.preflight || []).length + ' 项体检'"></span>
+                                </div>
+                              </div>
+
+                              <div class="cockpit-kpi-grid">
+                                <div class="cockpit-kpi">
+                                  <span class="cockpit-kpi-label">台账与待办</span>
+                                  <strong class="cockpit-kpi-value" x-text="(paperInsights.docs_board?.ledger?.counts?.total || 0) + ' / ' + (paperInsights.docs_board?.todo?.counts?.active || 0)"></strong>
+                                  <span class="cockpit-kpi-sub" x-text="'A级 ' + (paperInsights.docs_board?.ledger?.counts?.A || 0) + ' 条 · 已封板 ' + (paperInsights.docs_board?.todo?.counts?.completed || 0) + ' 项'"></span>
+                                </div>
+                                <div class="cockpit-kpi">
+                                  <span class="cockpit-kpi-label">正文 / 附录比例</span>
+                                  <strong class="cockpit-kpi-value" x-text="(paperInsights.appendix_radar?.main_words || 0) + ' / ' + (paperInsights.appendix_radar?.appendix_words || 0)"></strong>
+                                  <span class="cockpit-kpi-sub" x-text="'附录占比 ' + (paperInsights.appendix_radar?.appendix_pct || 0) + '%'"></span>
+                                </div>
+                                <div class="cockpit-kpi">
+                                  <span class="cockpit-kpi-label">审稿修改锚定</span>
+                                  <strong class="cockpit-kpi-value" x-text="(paperInsights.rebuttal_lens?.summary?.linked_todos || 0) + ' / ' + (paperInsights.rebuttal_lens?.todos || []).length"></strong>
+                                  <span class="cockpit-kpi-sub" x-text="'待处理或已绑定修改块'"></span>
+                                </div>
+                                <div class="cockpit-kpi">
+                                  <span class="cockpit-kpi-label">历史基准分支</span>
+                                  <strong class="cockpit-kpi-value" x-text="milestoneTreeNodes().length"></strong>
+                                  <span class="cockpit-kpi-sub" x-text="(paperInsights.evolution?.submissions || []).length + ' 个投稿稿件目录'"></span>
+                                </div>
+                              </div>
+                            </div>
+
                             <div class="meta-card-box">
                               <div class="toolchain-header">
-                                <span>投稿前 6 维体检红绿灯（Pre-Flight Check）</span>
+                                <span>投稿前 6 维体检信号灯（Pre-Flight Check）</span>
                                 <span class="role-chip" x-text="paperInsights.entry_tex"></span>
                               </div>
                               <div class="preflight-grid">
@@ -1015,8 +1066,8 @@
 
                             <div class="meta-card-box">
                               <div class="toolchain-header">
-                                <span>多投稿与版本演进轨</span>
-                                <span class="sub-stat" x-text="(paperInsights.evolution?.submissions || []).length + ' 个稿件目录'"></span>
+                                <span>历史基准里程碑树状图（点击节点可设为对比基准）</span>
+                                <span class="sub-stat" x-text="(paperInsights.evolution?.submissions || []).length + ' 个投稿目录 · ' + milestoneTreeNodes().length + ' 个基准节点'"></span>
                               </div>
                               <div class="evo-row">
                                 <template x-for="sub in (paperInsights.evolution?.submissions || [])" :key="sub.name">
@@ -1026,60 +1077,127 @@
                                   </button>
                                 </template>
                               </div>
-                              <template x-if="(paperInsights.evolution?.git_milestones || []).length > 0">
-                                <div class="evo-milestones">
-                                  <span style="font-size:11.5px;color:var(--muted);">历史基准里程碑：</span>
-                                  <template x-for="b in (paperInsights.evolution?.git_milestones || [])" :key="b.ref">
-                                    <span class="role-chip" x-text="b.label"></span>
+                              <template x-if="milestoneTreeNodes().length > 0">
+                                <div class="milestone-tree">
+                                  <template x-for="node in milestoneTreeNodes()" :key="node.key">
+                                    <button
+                                      type="button"
+                                      class="milestone-branch-row"
+                                      :class="{ active: selectedBaselineKey === node.key, 'is-archive': node.type === 'archive' }"
+                                      @click="selectMilestoneBaseline(node)"
+                                    >
+                                      <span class="milestone-dot"></span>
+                                      <span class="milestone-tag-badge" x-text="node.badge"></span>
+                                      <span class="milestone-label-text" x-text="node.label"></span>
+                                      <span class="role-chip" x-show="node.date" x-text="node.date"></span>
+                                      <span class="role-chip chip-doc-ready" x-show="selectedBaselineKey === node.key">当前基准</span>
+                                    </button>
+                                  </template>
+                                </div>
+                              </template>
+                              <template x-if="milestoneTreeNodes().length === 0">
+                                <div class="empty-hint" style="padding:10px 4px 2px;">暂无 Git Tag / Commit 或 _archive 历史归档节点。</div>
+                              </template>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- Subtab 2: Claims Ledger & TODO Kanban Board -->
+                        <template x-if="paperInsights && insightsSubTab === 'board'">
+                          <div class="board-grid">
+                            <!-- Left Panel: Claims Ledger -->
+                            <div class="board-panel">
+                              <div class="toolchain-header">
+                                <span>证据台账看板 (<code>docs/claims_ledger.md</code>)</span>
+                                <div style="display:flex;gap:6px;align-items:center;">
+                                  <button type="button" class="btn btn-soft btn-sm" @click="loadPaperInsights()" :disabled="insightsLoading">↻ 读取最新</button>
+                                  <button type="button" class="btn btn-soft btn-sm" @click="openResearchDocModal('claims_ledger')">编辑源文件</button>
+                                </div>
+                              </div>
+                              <div class="board-toolbar">
+                                <input type="text" class="board-search-input" x-model="boardLedgerSearch" placeholder="筛选编号、结论、数字或来源..." />
+                                <div class="tabs-pill">
+                                  <button type="button" class="tab-pill" :class="{ active: boardStrengthFilter === 'ALL' }" @click="boardStrengthFilter = 'ALL'">全部</button>
+                                  <button type="button" class="tab-pill" :class="{ active: boardStrengthFilter === 'A' }" @click="boardStrengthFilter = 'A'">A</button>
+                                  <button type="button" class="tab-pill" :class="{ active: boardStrengthFilter === 'B' }" @click="boardStrengthFilter = 'B'">B</button>
+                                  <button type="button" class="tab-pill" :class="{ active: boardStrengthFilter === '已证' }" @click="boardStrengthFilter = '已证'">已证</button>
+                                </div>
+                              </div>
+                              <div style="font-size:11.5px;color:var(--muted);" x-show="paperInsights.docs_board?.ledger?.updated" x-text="paperInsights.docs_board?.ledger?.updated"></div>
+                              <template x-if="!paperInsights.docs_board?.ledger?.exists">
+                                <div class="empty-hint" style="padding:18px 8px;">
+                                  工作区尚未创建 <code>docs/claims_ledger.md</code>，点击右上角「编辑源文件」即可按标准中文模板一键初始化。
+                                </div>
+                              </template>
+                              <template x-if="paperInsights.docs_board?.ledger?.exists && filteredLedgerSections().length === 0">
+                                <div class="empty-hint" style="padding:18px 8px;">当前筛选条件下无匹配台账条目。</div>
+                              </template>
+                              <template x-for="sec in filteredLedgerSections()" :key="sec.title">
+                                <div class="ledger-group">
+                                  <div class="ledger-group-title" x-text="sec.title"></div>
+                                  <template x-for="item in sec.items" :key="item.id">
+                                    <div class="ledger-card">
+                                      <div class="ledger-card-top">
+                                        <code x-text="item.id"></code>
+                                        <span class="strength-pill" :class="strengthClass(item.strength)" x-text="item.strength || '待定'"></span>
+                                      </div>
+                                      <div class="claim-text" x-text="item.claim"></div>
+                                      <div class="ledger-metric-line" x-show="item.metric" x-text="item.metric"></div>
+                                      <div class="ledger-source-line" x-show="item.source" x-text="'出处：' + item.source"></div>
+                                    </div>
+                                  </template>
+                                  <template x-for="(nt, nidx) in (sec.notes || [])" :key="'n-' + nidx">
+                                    <div class="ledger-source-line" style="padding:2px 6px;" x-text="'• ' + nt"></div>
                                   </template>
                                 </div>
                               </template>
                             </div>
-                          </div>
-                        </template>
 
-                        <!-- Subtab 2: Claim-Evidence Traceability Matrix -->
-                        <template x-if="paperInsights && insightsSubTab === 'claims'">
-                          <div class="meta-card-box">
-                            <div class="toolchain-header">
-                              <span>主张 — 实验证据 — 论文正文三联溯源矩阵</span>
-                              <button type="button" class="btn btn-soft btn-sm" @click="openResearchDocModal('claims_ledger')">编辑 claims_ledger.md</button>
-                            </div>
-                            <template x-if="(paperInsights.claim_matrix || []).length === 0">
-                              <div class="empty-hint" style="padding:18px 8px;">
-                                尚未在 <code>docs/claims_ledger.md</code> 中解析到创新点台账行，请点击右上角「编辑 claims_ledger.md」按规范表格初始化。
+                            <!-- Right Panel: TODO & Schedule -->
+                            <div class="board-panel">
+                              <div class="toolchain-header">
+                                <span>待办与预算排期 (<code>docs/todo.md</code>)</span>
+                                <div style="display:flex;gap:6px;align-items:center;">
+                                  <button type="button" class="btn btn-soft btn-sm" @click="loadPaperInsights()" :disabled="insightsLoading">↻ 读取最新</button>
+                                  <button type="button" class="btn btn-soft btn-sm" @click="openResearchDocModal('todo')">编辑源文件</button>
+                                </div>
                               </div>
-                            </template>
-                            <div class="claim-matrix-list" x-show="(paperInsights.claim_matrix || []).length > 0">
-                              <template x-for="row in (paperInsights.claim_matrix || [])" :key="row.id">
-                                <div class="claim-row" :class="'health-' + row.health">
-                                  <div class="claim-col">
-                                    <div class="claim-id-row">
-                                      <code x-text="row.id"></code>
-                                      <span class="pf-dot" x-text="row.health === 'green' ? '闭环完备' : (row.health === 'amber' ? '待补齐' : '未验证')"></span>
-                                    </div>
-                                    <div class="claim-text" x-text="row.claim"></div>
-                                  </div>
-                                  <div class="claim-col">
-                                    <div class="claim-meta-label">实验与数据溯源</div>
-                                    <div class="claim-exp" x-text="(row.experiment || '未填') + (row.metric ? (' · ' + row.metric) : '')"></div>
-                                    <div class="claim-badges">
-                                      <span class="role-chip" x-text="row.ledger_status || 'Pending'"></span>
-                                      <span class="role-chip" :class="row.has_data_trace ? 'chip-doc-ready' : 'chip-warn'" x-text="row.has_data_trace ? 'datas/README 已匹配' : 'datas 溯源缺失'"></span>
-                                    </div>
-                                  </div>
-                                  <div class="claim-col">
-                                    <div class="claim-meta-label">正文落点</div>
-                                    <div class="claim-exp" x-text="row.target_section || '未标注目标章节'"></div>
-                                    <span class="role-chip" :class="row.in_manuscript ? 'chip-doc-ready' : 'chip-doc-missing'" x-text="row.in_manuscript ? '正文已引用/命中' : '正文未命中'"></span>
-                                  </div>
+                              <div class="tabs-pill">
+                                <button type="button" class="tab-pill" :class="{ active: boardTodoTab === 'active' }" @click="boardTodoTab = 'active'" x-text="'推进中 (' + (paperInsights.docs_board?.todo?.counts?.active || 0) + ')'"></button>
+                                <button type="button" class="tab-pill" :class="{ active: boardTodoTab === 'completed' }" @click="boardTodoTab = 'completed'" x-text="'已封板 (' + (paperInsights.docs_board?.todo?.counts?.completed || 0) + ')'"></button>
+                                <button type="button" class="tab-pill" :class="{ active: boardTodoTab === 'decisions' }" @click="boardTodoTab = 'decisions'" x-text="'决策记录 (' + (paperInsights.docs_board?.todo?.counts?.decisions || 0) + ')'"></button>
+                              </div>
+                              <div style="font-size:11.5px;color:var(--muted);" x-show="paperInsights.docs_board?.todo?.summary" x-text="paperInsights.docs_board?.todo?.summary"></div>
+                              <template x-if="!paperInsights.docs_board?.todo?.exists">
+                                <div class="empty-hint" style="padding:18px 8px;">
+                                  工作区尚未创建 <code>docs/todo.md</code>，点击右上角「编辑源文件」可按标准模板初始化。
                                 </div>
                               </template>
+                              <div class="todo-milestone-list" x-show="paperInsights.docs_board?.todo?.exists">
+                                <template x-for="(td, idx) in (paperInsights.docs_board?.todo?.[boardTodoTab] || [])" :key="idx">
+                                  <div class="todo-board-card" :class="{ 'is-done': td.checked }">
+                                    <div style="display:flex;align-items:flex-start;gap:6px;">
+                                      <span class="todo-prio-pill" :class="'p-' + (td.priority || 'P2')" x-text="td.priority || 'TODO'"></span>
+                                      <span style="font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.45;" x-text="(td.checked ? '✓ ' : '') + td.title"></span>
+                                    </div>
+                                    <template x-if="(td.details || []).length > 0">
+                                      <ul class="preflight-details" style="margin-top:2px;">
+                                        <template x-for="(dt, didx) in td.details" :key="didx">
+                                          <li x-text="dt"></li>
+                                        </template>
+                                      </ul>
+                                    </template>
+                                  </div>
+                                </template>
+                                <template x-if="(paperInsights.docs_board?.todo?.[boardTodoTab] || []).length === 0">
+                                  <div class="empty-hint" style="padding:14px 6px;">该分组暂无条目。</div>
+                                </template>
+                              </div>
                             </div>
                           </div>
                         </template>
 
-                        <!-- Subtab 3: Anti-Appendix-Bias Balance & Audit Radar -->
+                        <!-- Subtab 3: Structure Balance & Section Heat Visualization -->
                         <template x-if="paperInsights && insightsSubTab === 'appendix'">
                           <div class="insights-section-stack">
                             <div class="meta-card-box">
@@ -1100,32 +1218,35 @@
                               </div>
                             </div>
 
-                            <div class="meta-card-box" x-show="(paperInsights.appendix_radar?.param_warnings || []).length > 0 || (paperInsights.appendix_radar?.ai_tells || []).length > 0">
-                              <div class="toolchain-header">
-                                <span>正文-附录一致与 AI 腔调词扫描</span>
-                              </div>
-                              <template x-for="(pw, idx) in (paperInsights.appendix_radar?.param_warnings || [])" :key="'pw-' + idx">
-                                <div class="audit-warn-line" x-text="'⚠ ' + pw"></div>
-                              </template>
-                              <div class="ai-tell-chips" x-show="(paperInsights.appendix_radar?.ai_tells || []).length > 0">
-                                <template x-for="(at, idx) in (paperInsights.appendix_radar?.ai_tells || [])" :key="'at-' + idx">
-                                  <span class="role-chip chip-warn" x-text="at.term + ' ×' + at.count + ' (' + at.zone + ')'"></span>
-                                </template>
-                              </div>
-                            </div>
-
                             <div class="meta-card-box">
                               <div class="toolchain-header">
-                                <span>各章节词量与 Diff 修改热度</span>
+                                <span>各章节词量与 Diff 修改热度分布图</span>
+                                <span class="sub-stat">蓝色=立意方法 · 绿色=正文结果 · 橙色=附录 · 红条=Diff 改动密度</span>
                               </div>
-                              <div class="section-heat-list">
+                              <div class="heat-chart-list">
                                 <template x-for="(sec, idx) in (paperInsights.appendix_radar?.sections || [])" :key="idx">
-                                  <div class="section-heat-row">
-                                    <span class="sec-name" x-text="(sec.zone === 'appendix' ? '[附录] ' : '') + sec.title"></span>
-                                    <span class="role-chip" x-text="sec.words + ' 词'"></span>
-                                    <template x-if="sec.hunks > 0">
-                                      <span class="badge badge-info" x-text="sec.hunks + ' 处修改'"></span>
-                                    </template>
+                                  <div class="heat-chart-row">
+                                    <div class="heat-sec-label" :title="sec.title">
+                                      <span class="role-chip" x-text="sec.zone_role === 'appendix' ? '附录' : (sec.zone_role === 'opening' ? '核心' : '结果')"></span>
+                                      <span class="sec-name" x-text="sec.title"></span>
+                                    </div>
+                                    <div class="heat-bar-track" :title="sec.words + ' 词'">
+                                      <div class="heat-bar-fill" :class="'zone-' + (sec.zone_role || 'results')" :style="'width:' + Math.max(4, sec.word_pct || 0) + '%'"></div>
+                                    </div>
+                                    <span class="role-chip" style="justify-self:end;" x-text="sec.words + ' 词'"></span>
+                                    <div class="heat-diff-cell">
+                                      <template x-if="sec.hunks > 0">
+                                        <div style="display:flex;align-items:center;gap:6px;">
+                                          <div class="heat-diff-track">
+                                            <div class="heat-diff-fill" :style="'width:' + Math.max(12, sec.heat_pct || 0) + '%'"></div>
+                                          </div>
+                                          <span class="badge badge-info" x-text="sec.hunks + ' 处'"></span>
+                                        </div>
+                                      </template>
+                                      <template x-if="!sec.hunks">
+                                        <span style="font-size:11px;color:var(--muted);">无改动</span>
+                                      </template>
+                                    </div>
                                   </div>
                                 </template>
                               </div>
@@ -3302,7 +3423,10 @@
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <span style="font-size:12px;color:var(--muted);" x-text="researchDocCurrent.path || researchDocCurrent.rel_path"></span>
-          <span class="module-status-pill" :class="researchDocCurrent.exists ? 'is-on' : ''" x-text="researchDocCurrent.exists ? '已存在工作区中' : '尚未创建（下方为标准起步模板）'"></span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="module-status-pill" :class="researchDocCurrent.exists ? 'is-on' : ''" x-text="researchDocCurrent.exists ? '已存在工作区中' : '尚未创建（下方为标准起步模板）'"></span>
+            <button type="button" class="btn btn-soft btn-sm" :disabled="researchDocLoading" @click="refreshCurrentResearchDoc()" title="从磁盘重新读取最新内容">↻ 读取最新</button>
+          </div>
         </div>
         <template x-if="!researchDocCurrent.exists && !researchDocLoading">
           <div class="module-toggle-row" style="justify-content:space-between;">
@@ -3317,12 +3441,14 @@
           class="code-textarea"
           style="min-height:360px;font-family:var(--mono, Consolas, monospace);font-size:12.5px;line-height:1.55;resize:vertical;"
           x-model="researchDocDraft"
+          @input="researchDocDirty = true"
           :disabled="researchDocLoading"
           placeholder="正在加载文档内容..."
         ></textarea>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-soft" :disabled="!researchDocCurrent.exists" @click="revealPath(researchDocCurrent.path)">打开文件位置</button>
+        <button type="button" class="btn btn-soft" :disabled="researchDocLoading" @click="refreshCurrentResearchDoc()">↻ 读取最新</button>
         <button type="button" class="btn btn-soft" @click="showResearchDocModal = false">关闭</button>
         <button type="button" class="btn btn-indigo" :disabled="researchDocLoading || researchDocSaving" @click="saveResearchDoc()" x-text="researchDocSaving ? '保存中...' : '保存文档'"></button>
       </div>

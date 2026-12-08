@@ -168,7 +168,7 @@ function sidecarApp() {
     isTriggeringCompile: false,
 
     sidebarExpanded: readBoolPref("rs_sidebar_expanded", true),
-    todoCollapsed: readBoolPref("rs_todo_collapsed", false),
+    todoCollapsed: readBoolPref("rs_todo_collapsed_v2", true),
     historySearch: "",
 
     viewMode: "diff",
@@ -188,6 +188,10 @@ function sidecarApp() {
     insightsLoading: false,
     insightsSubTab: "overview",
     insightsSelectedTodoId: "",
+    boardLedgerSearch: "",
+    boardStrengthFilter: "ALL",
+    boardTodoTab: "active",
+    researchDocDirty: false,
     paperInsights: null,
     currentPage: 1,
     totalPages: 0,
@@ -670,7 +674,7 @@ function sidecarApp() {
 
     toggleTodoCollapse() {
       this.todoCollapsed = !this.todoCollapsed;
-      writeBoolPref("rs_todo_collapsed", this.todoCollapsed);
+      writeBoolPref("rs_todo_collapsed_v2", this.todoCollapsed);
       this.$nextTick(() => this.scheduleAutoFitZoom(60));
       setTimeout(() => this.scheduleAutoFitZoom(40), 240);
     },
@@ -765,6 +769,18 @@ function sidecarApp() {
         const info = JSON.parse(e.data);
         if (info.manuscript === this.activeManuscript) {
           await this.loadDiffHunks(this.activeManuscript);
+        }
+      });
+      es.addEventListener("RESEARCH_DOCS_UPDATED", async (e) => {
+        const info = JSON.parse(e.data);
+        if (Array.isArray(info.research_docs)) {
+          this.workspace.research_docs = info.research_docs;
+        }
+        if (this.viewMode === "insights") {
+          await this.loadPaperInsights();
+        }
+        if (this.showResearchDocModal && !this.researchDocDirty && this.researchDocCurrent?.key) {
+          await this.loadResearchDoc(this.researchDocCurrent.key);
         }
       });
       es.addEventListener("COMPILE_START", (e) => {
@@ -1452,10 +1468,35 @@ function sidecarApp() {
         const doc = await apiJson(`/api/research-docs?key=${encodeURIComponent(docKey)}`);
         this.researchDocCurrent = doc;
         this.researchDocDraft = doc.exists ? (doc.content || "") : (doc.template || "");
+        this.researchDocDirty = false;
       } catch (err) {
         this.showToast(`读取科研文档失败: ${err.message}`);
       } finally {
         this.researchDocLoading = false;
+      }
+    },
+
+    async refreshCurrentResearchDoc() {
+      const key = this.researchDocCurrent?.key || "master_design";
+      await this.loadResearchDoc(key);
+      await this.refreshResearchDocsList(false);
+      this.showToast(`已读取最新 ${this.researchDocCurrent?.filename || key}`);
+    },
+
+    async refreshResearchDocsList(notify = true) {
+      if (!this.workspace.project_root) return;
+      try {
+        const res = await apiJson("/api/research-docs");
+        const list = res.research_docs || res.docs;
+        if (Array.isArray(list)) {
+          this.workspace.research_docs = list;
+        }
+        if (this.viewMode === "insights") {
+          await this.loadPaperInsights();
+        }
+        if (notify) this.showToast("已刷新 docs/ 三文档状态");
+      } catch (err) {
+        if (notify) this.showToast(`刷新失败: ${err.message}`);
       }
     },
 
@@ -1471,6 +1512,7 @@ function sidecarApp() {
           this.researchDocCurrent = res.doc;
           this.researchDocDraft = res.doc.content || "";
         }
+        this.researchDocDirty = false;
         if (Array.isArray(res.research_docs)) {
           this.workspace.research_docs = res.research_docs;
         }
@@ -1494,8 +1536,12 @@ function sidecarApp() {
           this.researchDocCurrent = res.doc;
           this.researchDocDraft = res.doc.content || "";
         }
+        this.researchDocDirty = false;
         if (Array.isArray(res.research_docs)) {
           this.workspace.research_docs = res.research_docs;
+        }
+        if (this.viewMode === "insights") {
+          await this.loadPaperInsights();
         }
         this.showToast(`已保存 ${res.doc?.rel_path || key}`);
       } catch (err) {
@@ -2131,6 +2177,92 @@ function sidecarApp() {
     selectedLensTodo() {
       const todos = this.paperInsights?.rebuttal_lens?.todos || [];
       return todos.find((t) => t.id === this.insightsSelectedTodoId) || null;
+    },
+
+    cockpitScore() {
+      const checks = this.paperInsights?.preflight || [];
+      if (!checks.length) return 0;
+      const pts = checks.reduce((acc, c) => acc + (c.status === "pass" ? 1 : c.status === "warn" ? 0.5 : 0), 0);
+      return Math.round((pts / checks.length) * 100);
+    },
+
+    cockpitRingColor() {
+      const sc = this.cockpitScore();
+      if (sc >= 85) return "#34d399";
+      if (sc >= 60) return "#fbbf24";
+      return "#f87171";
+    },
+
+    cockpitRingOffset() {
+      const r = 26;
+      const c = 2 * Math.PI * r;
+      return c * (1 - this.cockpitScore() / 100);
+    },
+
+    cockpitPassCount() {
+      return (this.paperInsights?.preflight || []).filter((c) => c.status === "pass").length;
+    },
+
+    filteredLedgerSections() {
+      const sections = this.paperInsights?.docs_board?.ledger?.sections || [];
+      const q = (this.boardLedgerSearch || "").trim().toLowerCase();
+      const sf = this.boardStrengthFilter || "ALL";
+      return sections
+        .map((sec) => {
+          const items = (sec.items || []).filter((it) => {
+            if (sf !== "ALL" && String(it.strength || "").trim() !== sf) return false;
+            if (!q) return true;
+            const hay = `${it.id} ${it.claim} ${it.metric} ${it.source}`.toLowerCase();
+            return hay.includes(q);
+          });
+          return { ...sec, items };
+        })
+        .filter((sec) => sec.items.length > 0 || (!q && sf === "ALL" && (sec.notes || []).length > 0));
+    },
+
+    strengthClass(strength) {
+      const s = String(strength || "").trim();
+      if (s === "A") return "st-A";
+      if (s === "B") return "st-B";
+      if (s === "已证") return "st-proved";
+      return "st-C";
+    },
+
+    milestoneTreeNodes() {
+      const evo = this.paperInsights?.evolution || {};
+      const gitNodes = (evo.git_milestones || []).map((b) => ({
+        key: `git:${b.ref}`,
+        type: "git",
+        ref: b.ref,
+        badge: b.kind === "tag" ? "Tag" : "Commit",
+        label: b.label || b.ref,
+        date: b.date || "",
+      }));
+      const archNodes = (evo.archives || []).map((a) => ({
+        key: `archive:${a.ref || a.name}`,
+        type: "archive",
+        ref: a.ref || a.name,
+        badge: "归档",
+        label: a.label || a.name || a.ref,
+        date: "",
+      }));
+      return [...gitNodes, ...archNodes];
+    },
+
+    async selectMilestoneBaseline(node) {
+      if (!this.activeManuscript || !node) return;
+      try {
+        const baselineObj = { type: node.type, ref: node.ref };
+        this.selectedBaselineKey = `${node.type}:${node.ref}`;
+        this._lastValidBaselineKey = this.selectedBaselineKey;
+        await apiJson(`/api/baseline?manuscript=${encodeURIComponent(this.activeManuscript)}`, {
+          method: "PUT",
+          body: JSON.stringify({ active_baseline: baselineObj, engine: this.manuscriptEngine }),
+        });
+        this.showToast(`已切换对比基准：${node.label}`);
+      } catch (err) {
+        this.showToast(`切换基准失败: ${err.message}`);
+      }
     },
 
     async renderPdf(preserveScroll = true, forceReload = false) {

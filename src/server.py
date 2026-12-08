@@ -23,7 +23,7 @@ from bottle import Bottle, HTTPResponse, request, response
 
 from bilingual_manager import export_bilingual_markdown, load_bilingual_state, save_bilingual_translations
 from companion_templates import COMPANION_TEMPLATES, create_companion_file, read_companion_content
-from paper_insights import analyze_paper_insights
+from paper_insights import analyze_paper_insights, save_insight_override
 from config import (
     APP_VERSION,
     AppConfig,
@@ -214,6 +214,7 @@ class SidecarApp:
             on_source_dirty=self._on_watcher_dirty,
             on_todo_changed=self._on_watcher_todo,
             was_self_todo_write=self.todo_mgr.was_written_recently,
+            on_research_docs_changed=self._on_research_docs_changed,
         )
         self.patent_watcher = PatentWatcher(
             on_file_changed=self._on_patent_file_changed,
@@ -345,6 +346,50 @@ class SidecarApp:
         doc = self.todo_mgr.load(ws.manuscripts_dir / manuscript)
         self.broker.publish("TODO_UPDATED", doc)
 
+    def _on_research_docs_changed(self, filename: str) -> None:
+        with self._state_lock:
+            ws = self.workspace
+        if not ws:
+            return
+        docs_meta = scan_research_docs(ws.project_root)
+        with self._state_lock:
+            if self.workspace and self.workspace.project_root == ws.project_root:
+                self.workspace_info["research_docs"] = docs_meta
+        self.broker.publish("RESEARCH_DOCS_UPDATED", {"filename": filename, "research_docs": docs_meta})
+
+    def get_paper_insights_report(self, manuscript: str = "") -> dict:
+        name = (manuscript or self.active_manuscript or "").strip()
+        mdir = self._manuscript_dir(name)
+        with self._state_lock:
+            ws = self.workspace
+        if not ws:
+            raise ValueError("No workspace opened")
+        todo_doc = self.todo_mgr.load(mdir)
+        status = self.coordinator.get_status(name, ws=ws)
+        diff_tex = get_manuscript_diff_tex_path(ws, name)
+        baselines = list_baselines(ws, name, include_all_commits=False)
+        return analyze_paper_insights(
+            ws=ws,
+            manuscript_name=name,
+            todo_doc=todo_doc,
+            compile_status=status,
+            diff_tex_path=diff_tex,
+            baselines=baselines,
+        )
+
+    def resolve_insight_finding(
+        self,
+        finding_id: str,
+        action: str = "dismiss",
+        reason: str = "",
+        manuscript: str = "",
+    ) -> dict:
+        name = (manuscript or self.active_manuscript or "").strip()
+        mdir = self._manuscript_dir(name)
+        save_insight_override(mdir, finding_id=finding_id, action=action, reason=reason, resolved_by="ai")
+        report = self.get_paper_insights_report(name)
+        return {"manuscript": name, "ai_audit": report["ai_audit"]}
+
     def _on_patent_file_changed(self, filename: str) -> None:
         self.broker.publish("PATENT_FILES_CHANGED", {"file": filename})
 
@@ -473,6 +518,7 @@ class SidecarApp:
                 active_manuscript=active,
                 auto_compile=compiler["auto_compile"],
                 debounce_ms=compiler["debounce_ms"],
+                docs_dir=ws.project_root / "docs",
             )
 
         payload = self.get_workspace_payload()
@@ -623,6 +669,7 @@ class SidecarApp:
                 {
                     "project_root": str(ws.project_root),
                     "docs": scan_research_docs(ws.project_root),
+                    "research_docs": scan_research_docs(ws.project_root),
                 }
             )
 
@@ -868,6 +915,7 @@ class SidecarApp:
                         active_manuscript=active_ms,
                         auto_compile=comp["auto_compile"],
                         debounce_ms=comp["debounce_ms"],
+                        docs_dir=ws.project_root / "docs",
                     )
 
             if not enabled["patent"]:
@@ -1382,24 +1430,7 @@ class SidecarApp:
                 return self._module_disabled_response("paper")
             name = _qstr("manuscript", self.active_manuscript)
             try:
-                mdir = self._manuscript_dir(name)
-                with self._state_lock:
-                    ws = self.workspace
-                if not ws:
-                    raise ValueError("No workspace opened")
-                todo_doc = self.todo_mgr.load(mdir)
-                status = self.coordinator.get_status(name, ws=ws)
-                diff_tex = get_manuscript_diff_tex_path(ws, name)
-                baselines = list_baselines(ws, name, include_all_commits=False)
-                report = analyze_paper_insights(
-                    ws=ws,
-                    manuscript_name=name,
-                    todo_doc=todo_doc,
-                    compile_status=status,
-                    diff_tex_path=diff_tex,
-                    baselines=baselines,
-                )
-                return _json_response(report)
+                return _json_response(self.get_paper_insights_report(name))
             except (ValueError, FileNotFoundError) as exc:
                 return _json_response({"error": str(exc)}, status=400)
 

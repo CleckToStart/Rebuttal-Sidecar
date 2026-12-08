@@ -418,6 +418,29 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "audit_paper_insights",
+        "description": "Run layer-1 static screening (main-vs-appendix parameter/table consistency, AI-tell buzzwords, preflight checks, and claim_matrix alignment) for the AI agent to verify against LaTeX source. Findings resolved via resolve_insight_finding stay hidden from active_findings.",
+        "inputSchema": _obj_schema(
+            {
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+                "include_dismissed": _bool_prop("Include already-dismissed findings in the output (default false)."),
+            }
+        ),
+    },
+    {
+        "name": "resolve_insight_finding",
+        "description": "Dismiss a verified false-positive finding (after checking LaTeX source) or restore it into the active AI audit queue (.rebuttal_insights_override.json).",
+        "inputSchema": _obj_schema(
+            {
+                "finding_id": _str_prop("Exact finding ID returned by audit_paper_insights (e.g. 'param:tau', 'table:tab:split_ltt', 'claim:C2')."),
+                "action": _str_prop("Action to apply (default 'dismiss').", enum=["dismiss", "restore"]),
+                "reason": _str_prop("Concise verification note explaining why this item was dismissed or restored."),
+                "manuscript": _str_prop("Optional manuscript name (defaults to active manuscript)."),
+            },
+            required=["finding_id"],
+        ),
+    },
+    {
         "name": "get_patent_overview",
         "description": "Get active patent metadata, documents, figures, snapshot history, reference numeral check, lifecycle stage, and CNIPA fee schedule.",
         "inputSchema": _obj_schema({}),
@@ -535,6 +558,8 @@ PAPER_TOOL_NAMES = {
     "save_research_doc",
     "get_bilingual_segments",
     "save_bilingual_translation",
+    "audit_paper_insights",
+    "resolve_insight_finding",
 }
 
 PATENT_TOOL_NAMES = {
@@ -805,6 +830,8 @@ class McpServer:
             "save_research_doc": self._tool_save_research_doc,
             "get_bilingual_segments": self._tool_get_bilingual_segments,
             "save_bilingual_translation": self._tool_save_bilingual_translation,
+            "audit_paper_insights": self._tool_audit_paper_insights,
+            "resolve_insight_finding": self._tool_resolve_insight_finding,
             "get_patent_overview": self._tool_get_patent_overview,
             "read_patent_document": self._tool_read_patent_document,
             "save_patent_markdown": self._tool_save_patent_markdown,
@@ -988,6 +1015,49 @@ class McpServer:
             "zh_markdown_path": state["zh_markdown_path"],
             "zh_markdown_exists": state["zh_markdown_exists"],
             "summary": state["summary"],
+        }
+
+    def _tool_audit_paper_insights(self, args: dict[str, Any]) -> dict:
+        name, _ = self._resolve_manuscript(args)
+        report = self.app.get_paper_insights_report(name)
+        ai_audit = dict(report.get("ai_audit") or {})
+        if not bool(args.get("include_dismissed", False)):
+            ai_audit = {
+                "active_findings": ai_audit.get("active_findings", []),
+                "counts": ai_audit.get("counts", {}),
+            }
+        radar = report.get("appendix_radar") or {}
+        return {
+            "manuscript": name,
+            "entry_tex": report.get("entry_tex", ""),
+            "preflight": report.get("preflight", []),
+            "ai_audit": ai_audit,
+            "claim_matrix": report.get("claim_matrix", []),
+            "appendix_radar_summary": {
+                "main_words": radar.get("main_words", 0),
+                "appendix_words": radar.get("appendix_words", 0),
+                "param_warnings": radar.get("param_warnings", []),
+                "ai_tells": radar.get("ai_tells", []),
+            },
+            "agent_guidance": "Verify each active finding against the LaTeX source. Fix genuine issues in .tex/.bib/docs, and call resolve_insight_finding(finding_id=..., action='dismiss', reason=...) for verified false positives.",
+        }
+
+    def _tool_resolve_insight_finding(self, args: dict[str, Any]) -> dict:
+        name, _ = self._resolve_manuscript(args)
+        finding_id = str(args.get("finding_id") or "").strip()
+        action = str(args.get("action") or "dismiss").strip().lower()
+        reason = str(args.get("reason") or "").strip()
+        res = self.app.resolve_insight_finding(
+            finding_id=finding_id,
+            action=action,
+            reason=reason,
+            manuscript=name,
+        )
+        return {
+            "manuscript": name,
+            "finding_id": finding_id,
+            "action": action,
+            "counts": (res.get("ai_audit") or {}).get("counts", {}),
         }
 
     def _tool_list_review_todos(self, args: dict[str, Any]) -> dict:

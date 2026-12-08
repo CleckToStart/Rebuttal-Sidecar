@@ -330,5 +330,120 @@ def test_claim_matrix_parses_chinese_five_column_ledger(tmp_path: Path) -> None:
         assert rows["E21"]["health"] == "amber"
         assert rows["T1"]["ledger_status"] == "已证"
         assert rows["T1"]["has_data_trace"] is True
+
+        board = insights["docs_board"]
+        assert board["ledger"]["exists"] is True
+        assert board["ledger"]["counts"]["total"] == 3
+        assert board["ledger"]["counts"]["A"] == 1
+        assert board["ledger"]["counts"]["已证"] == 1
+    finally:
+        app.stop()
+
+
+def test_insights_false_positive_fixes_and_mcp_resolution(tmp_path: Path) -> None:
+    repo = tmp_path / "adv_repo"
+    ms_dir = repo / "docs" / "manuscripts" / "ICML_2027"
+    ms_dir.mkdir(parents=True)
+    (repo / "docs" / "claims_ledger.md").write_text(
+        "# 证据台账\n\n2026-12-08 更新\n\n"
+        "## 核心结果\n\n"
+        "| ID | 结论 | 精确数字 | 数据与记录出处 | 强度 |\n"
+        "|---|---|---|---|---|\n"
+        "| E1 | 主增益显著 | **77.2%** | exp-01 | A |\n",
+        encoding="utf-8",
+    )
+    (repo / "docs" / "todo.md").write_text(
+        "# 待办事项与预算排期\n\n2026-12-08 更新\n\n"
+        "## 1. 已完成实验封板总表\n"
+        "- [x] **P0｜基线封板** — 已完成\n"
+        "  - 结论：E1 达标\n\n"
+        "## 2. 当前推进中与待办事项\n"
+        "### P2｜补充验证\n"
+        "- [ ] **P2.1 补充 Table 7 标准差**\n",
+        encoding="utf-8",
+    )
+    (ms_dir / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n"
+        "\\section{Introduction}\n"
+        "Threshold $\\hat\\tau_{0.10}=0.45$ and fallback $\\hat\\tau=0$, consistency $\\alpha=0.260$.\n"
+        "\\begin{table}\\begin{tabular}{lc} M & --- \\\\ A & --- \\\\ B & --- \\\\ \\end{tabular}\\end{table}\n"
+        "\\section{Experiments}\nMain result 77.2\\%.\n"
+        "\\appendix\n"
+        "\\section{Additional Tables}\n"
+        "Grid scan stops at $\\tau=0.50$; error level $\\alpha_{\\mathrm{e}}=0.05$; fallback $\\hat\\tau=0$, consistency $\\alpha=0.260$.\n"
+        "\\begin{table}\\caption{Exact binomial p-values}\\label{tab:binom}\\begin{tabular}{lc} X & $p=0.001$ \\\\ Y & --- \\\\ Z & --- \\\\ \\end{tabular}\\end{table}\n"
+        "\\begin{table}\\caption{Split summary}\\label{tab:split_ltt}\\begin{tabular}{lc} Mean & 60.8\\% \\\\ \\end{tabular}\\end{table}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    app = SidecarApp(config=AppConfig(path=tmp_path / "cfg_adv.json"), initial_workspace=str(repo), enable_watchers=False)
+    port = app.start(port=0)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        code, insights = _http_json(f"{base}/api/paper/insights?manuscript=ICML_2027")
+        assert code == 200
+        radar = insights["appendix_radar"]
+        # Tabular `& --- &` must NOT trigger prose em-dash warnings
+        assert not any("em-dash" in t["term"] for t in radar["ai_tells"])
+        # Subscripted `\hat\tau_{0.10}`, `\alpha_e`, and `\tau=0.50` must not produce spurious bare `tau`/`alpha` collisions
+        assert not any("`alpha`" in w or "`tau`" in w for w in radar["param_warnings"])
+        # Only tab:split_ltt lacks stats; tab:binom has $p=0.001$ so must NOT be flagged
+        assert any("tab:split_ltt" in w for w in radar["param_warnings"])
+        assert not any("tab:binom" in w for w in radar["param_warnings"])
+
+        # Todo board parsing works cleanly
+        board = insights["docs_board"]
+        assert board["todo"]["counts"]["completed"] == 1
+        assert board["todo"]["counts"]["active"] == 1
+
+        # MCP audit_paper_insights & resolve_insight_finding roundtrip
+        rpc_req = urllib.request.Request(
+            f"{base}/mcp",
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "audit_paper_insights", "arguments": {}}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(rpc_req, timeout=5) as resp:
+            audit_res = json.loads(json.loads(resp.read().decode("utf-8"))["result"]["content"][0]["text"])
+        active_ids = [f["id"] for f in audit_res["ai_audit"]["active_findings"]]
+        assert "table:tab:split_ltt" in active_ids
+
+        dismiss_req = urllib.request.Request(
+            f"{base}/mcp",
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "resolve_insight_finding",
+                        "arguments": {
+                            "finding_id": "table:tab:split_ltt",
+                            "action": "dismiss",
+                            "reason": "Verified split quantiles reported cleanly",
+                        },
+                    },
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(dismiss_req, timeout=5) as resp:
+            dismiss_res = json.loads(json.loads(resp.read().decode("utf-8"))["result"]["content"][0]["text"])
+        assert dismiss_res["counts"]["dismissed"] >= 1
+        assert (ms_dir / ".rebuttal_insights_override.json").is_file()
+
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"{base}/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "audit_paper_insights", "arguments": {}}}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            ),
+            timeout=5,
+        ) as resp:
+            audit_after = json.loads(json.loads(resp.read().decode("utf-8"))["result"]["content"][0]["text"])
+        assert "table:tab:split_ltt" not in [f["id"] for f in audit_after["ai_audit"]["active_findings"]]
     finally:
         app.stop()

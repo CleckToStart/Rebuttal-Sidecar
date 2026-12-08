@@ -237,3 +237,34 @@ def test_http_research_docs_crud_and_template_init(tmp_path: Path) -> None:
     finally:
         app.stop()
 
+
+def test_watcher_monitors_docs_dir_and_emits_research_doc_updates(tmp_path: Path) -> None:
+    import time
+    from watcher import ManuscriptWatcher
+
+    docs_dir = tmp_path / "docs"
+    ms_dir = docs_dir / "manuscripts" / "M1"
+    ms_dir.mkdir(parents=True)
+    (ms_dir / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+    ledger = docs_dir / "claims_ledger.md"
+    ledger.write_text("# 证据台账\n", encoding="utf-8")
+
+    changed: list[str] = []
+    w = ManuscriptWatcher(
+        on_auto_compile=lambda _m: None,
+        on_source_dirty=lambda _m, _f: None,
+        on_todo_changed=lambda _m: None,
+        was_self_todo_write=lambda _p: False,
+        on_research_docs_changed=lambda fname: changed.append(fname),
+    )
+    w.configure(ms_dir.parent, "M1", False, 500, docs_dir=docs_dir)
+    try:
+        time.sleep(0.25)
+        ledger.write_text("# 证据台账\nUpdated line\n", encoding="utf-8")
+        deadline = time.time() + 4.0
+        while time.time() < deadline and "claims_ledger.md" not in changed:
+            time.sleep(0.05)
+        assert "claims_ledger.md" in changed
+    finally:
+        w.stop()
+

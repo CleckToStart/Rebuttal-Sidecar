@@ -79,7 +79,7 @@ Rebuttal Sidecar exposes an **Agent-Agnostic** standard MCP Server. Click **🔌
 > When the desktop app is already running, `--mcp` automatically proxies to the live desktop HTTP `/mcp` endpoint (preventing duplicate watchers or state conflicts). When the desktop app is closed, `--mcp` seamlessly runs in lightweight standalone mode.
 
 <details>
-<summary>View all 21 built-in MCP tools</summary>
+<summary>View all 23 built-in MCP tools</summary>
 
 | Tool Name | Workbench | Description |
 | :--- | :---: | :--- |
@@ -91,6 +91,8 @@ Rebuttal Sidecar exposes an **Agent-Agnostic** standard MCP Server. Click **🔌
 | `save_research_doc` | Paper | Atomically write or template-initialize core research docs and refresh UI |
 | `get_bilingual_segments` | Paper | Extract structured English LaTeX segments (with hashes and stale status) for translation |
 | `save_bilingual_translation` | Paper | Save Chinese translations, generate `<entry>_zh.md`, and refresh bilingual view |
+| `audit_paper_insights` | Paper | Layer-1 static screening queue (main/appendix params, table stats, AI tells, ledger alignment) for AI verification |
+| `resolve_insight_finding` | Paper | Dismiss verified static false positives or restore findings into the active AI audit queue |
 | `list_review_todos` | Paper | List `.rebuttal_todo.json` items filtered by reviewer or status (optionally with diff hunks) |
 | `upsert_review_todo` | Paper | Create or update review Todo items, locations, and response drafts |
 | `delete_review_todo` | Paper | Delete a review Todo item by ID |

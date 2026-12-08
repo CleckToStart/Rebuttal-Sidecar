@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from diff_engine import extract_diff_hunks, flatten_tex
@@ -26,6 +29,15 @@ _AUTHOR_CMD_RE = re.compile(r"\\author(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _GITHUB_RE = re.compile(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.IGNORECASE)
 _TABLE_ENV_RE = re.compile(r"\\begin\{table\*?\}(.*?)\\end\{table\*?\}", re.DOTALL)
+_NON_PROSE_ENV_RE = re.compile(
+    r"\\begin\{(tabular\*?|tabularx|longtable|verbatim|lstlisting|minted)\}.*?\\end\{\1\}",
+    re.DOTALL,
+)
+_CELL_DASH_RE = re.compile(r"(&\s*---+\s*(?=&|\\\\))|(?:^|\\\\)\s*---+\s*&")
+_CAPTION_RE = re.compile(r"\\caption(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", re.DOTALL)
+_LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
+
+INSIGHTS_OVERRIDE_FILENAME = ".rebuttal_insights_override.json"
 
 AI_BUZZWORDS = (
     "innovative",
@@ -40,13 +52,111 @@ AI_BUZZWORDS = (
 )
 
 _PARAM_ASSIGN_RE = re.compile(
-    r"\b(alpha|beta|gamma|lambda|tau|temperature|lr|learning_rate|weight|epochs?|batch_size|T)\s*=\s*([0-9]+(?:\.[0-9]+)?(?:e-?[0-9]+)?)",
+    r"(\\(?:hat|bar|tilde|vec)\s*\{?\\?(?:alpha|beta|gamma|lambda|tau|T)\}?|"
+    r"\\?(?:alpha|beta|gamma|lambda|tau|temperature|lr|learning_rate|weight|epochs?|batch_size|T))"
+    r"(?:\s*_\s*(\{[^{}]+\}|[A-Za-z0-9]+))?"
+    r"\s*=\s*([0-9]+(?:\.[0-9]+)?(?:e-?[0-9]+)?)",
+    re.IGNORECASE,
+)
+
+_APPENDIX_STAT_SIGNAL_RE = re.compile(
+    r"(\\pm|±|\bstd\b|s\.d\.|\bsd\b|\bci\b|confidence|wilson|clopper|pearson|"
+    r"p-value|\$p\$|\bp\s*[<>=]|median|\biqr\b|quantile|bootstrap|upper\s+bound|"
+    r"interval|\d+(?:\.\d+)?--\d+(?:\.\d+)?|exploratory|illustrative|"
+    r"hyperparameter|notation|pricing|\bcost\b|\bbudget\b|exact\s+count|manifest)",
     re.IGNORECASE,
 )
 
 
 def _strip_comments(tex: str) -> str:
     return _COMMENT_RE.sub("", tex)
+
+
+def _strip_non_prose_envs(tex: str) -> str:
+    cleaned = _NON_PROSE_ENV_RE.sub(" ", tex)
+    cleaned = _CELL_DASH_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _normalize_param_key(symbol_raw: str, subscript_raw: str | None) -> str:
+    sym = re.sub(r"\s+", "", symbol_raw or "")
+    sym_low = sym.lstrip("\\").lower()
+    if sym.startswith("\\hat"):
+        base = "hat_" + re.sub(r"^\\hat\{?|\\|\}$", "", sym).lower()
+    elif sym.startswith("\\bar"):
+        base = "bar_" + re.sub(r"^\\bar\{?|\\|\}$", "", sym).lower()
+    elif sym.startswith("\\tilde"):
+        base = "tilde_" + re.sub(r"^\\tilde\{?|\\|\}$", "", sym).lower()
+    elif sym.startswith("\\vec"):
+        base = "vec_" + re.sub(r"^\\vec\{?|\\|\}$", "", sym).lower()
+    else:
+        base = sym_low
+    if subscript_raw:
+        sub = subscript_raw.strip("{}").strip()
+        sub = re.sub(r"\\(?:mathrm|text|mathbf|mathit)\{([^{}]+)\}", r"\1", sub)
+        sub = re.sub(r"\s+", "", sub).lower()
+        if sub:
+            return f"{base}_{{{sub}}}"
+    return base
+
+
+def _describe_table_name(tbl_body: str, fallback_idx: int) -> tuple[str, str]:
+    lbl_m = _LABEL_RE.search(tbl_body)
+    cap_m = _CAPTION_RE.search(tbl_body)
+    label = lbl_m.group(1).strip() if lbl_m else f"app_table_{fallback_idx}"
+    cap = ""
+    if cap_m:
+        cap = re.sub(r"\\[a-zA-Z]+\*?|\{|\}", " ", cap_m.group(1))
+        cap = re.sub(r"\s+", " ", cap).strip()
+    display = f"附录表 {fallback_idx} ({label})" if lbl_m else (f"附录表 {fallback_idx}: {cap[:32]}" if cap else f"附录表 {fallback_idx}")
+    return label, display
+
+
+def load_insights_overrides(manuscript_dir: Path) -> dict:
+    """Load AI-verified finding dismissals stored under manuscript_dir/.rebuttal_insights_override.json."""
+    path = manuscript_dir / INSIGHTS_OVERRIDE_FILENAME
+    if not path.is_file():
+        return {"dismissed": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        dismissed = raw.get("dismissed") if isinstance(raw, dict) else {}
+        return {"dismissed": dict(dismissed) if isinstance(dismissed, dict) else {}}
+    except (OSError, json.JSONDecodeError):
+        return {"dismissed": {}}
+
+
+def save_insight_override(
+    manuscript_dir: Path,
+    finding_id: str,
+    action: str = "dismiss",
+    reason: str = "",
+    resolved_by: str = "ai",
+) -> dict:
+    """Persist an AI verification decision (dismiss or restore) for a static fast-screen finding."""
+    fid = str(finding_id or "").strip()
+    if not fid:
+        raise ValueError("finding_id 不能为空")
+    act = str(action or "dismiss").strip().lower()
+    if act not in ("dismiss", "restore"):
+        raise ValueError("action 仅支持 'dismiss' 或 'restore'")
+
+    data = load_insights_overrides(manuscript_dir)
+    dismissed = dict(data.get("dismissed") or {})
+    if act == "dismiss":
+        dismissed[fid] = {
+            "reason": str(reason or "").strip() or "AI 核查源码后确认为静态规则误报或合理设置",
+            "resolved_by": str(resolved_by or "ai").strip() or "ai",
+            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    else:
+        dismissed.pop(fid, None)
+
+    out = {"version": 1, "dismissed": dismissed}
+    path = manuscript_dir / INSIGHTS_OVERRIDE_FILENAME
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return out
 
 
 def _word_count(text: str) -> int:
@@ -251,20 +361,46 @@ def _build_appendix_radar(
     opening_words = 0
     for s in main_secs:
         low = s["title"].lower()
-        if any(tok in low for tok in ("intro", "relat", "method", "prelim", "approach", "framework", "problem")):
+        is_open = any(
+            tok in low
+            for tok in (
+                "intro",
+                "relat",
+                "method",
+                "prelim",
+                "approach",
+                "framework",
+                "problem",
+                "background",
+                "setup",
+                "formulation",
+                "theory",
+                "overview",
+                "motivation",
+                "design",
+            )
+        )
+        s["zone_role"] = "opening" if is_open else "results"
+        if is_open:
             opening_words += s["words"]
     if opening_words == 0 and main_secs:
-        opening_words = sum(s["words"] for s in main_secs[: max(1, len(main_secs) // 2)])
+        half = max(1, len(main_secs) // 2)
+        for idx, s in enumerate(main_secs):
+            s["zone_role"] = "opening" if idx < half else "results"
+        opening_words = sum(s["words"] for s in main_secs[:half])
+    for s in app_secs:
+        s["zone_role"] = "appendix"
     results_words = max(0, main_words - opening_words)
 
     def _scan_ai_tells(text: str, zone: str) -> list[dict]:
-        low = text.lower()
+        prose = _strip_non_prose_envs(text)
+        low = prose.lower()
         hits: list[dict] = []
         for term in AI_BUZZWORDS:
             cnt = len(re.findall(r"\b" + re.escape(term) + r"\b", low))
             if cnt > 0:
                 hits.append({"term": term, "count": cnt, "zone": zone})
-        dash_cnt = text.count("---") + text.count("\u2014")
+        dash_cnt = prose.count("---") + prose.count("\u2014")
         if dash_cnt >= 3:
             hits.append({"term": "em-dash (--- / —)", "count": dash_cnt, "zone": zone})
         return hits
@@ -274,26 +410,79 @@ def _build_appendix_radar(
     def _extract_params(text: str) -> dict[str, set[str]]:
         out: dict[str, set[str]] = {}
         for pm in _PARAM_ASSIGN_RE.finditer(text):
-            key = pm.group(1).lower()
-            out.setdefault(key, set()).add(pm.group(2))
+            key = _normalize_param_key(pm.group(1), pm.group(2))
+            if not key:
+                continue
+            out.setdefault(key, set()).add(pm.group(3))
         return out
 
     main_params = _extract_params(main_tex)
     app_params = _extract_params(app_tex)
     param_warnings: list[str] = []
-    for k, vals in app_params.items():
-        if k in main_params and vals != main_params[k]:
-            param_warnings.append(
-                f"参数 `{k}` 在正文中为 {', '.join(sorted(main_params[k]))}，在附录中为 {', '.join(sorted(vals))}"
+    structured_findings: list[dict] = []
+
+    for k, app_vals in app_params.items():
+        if k in main_params and app_vals != main_params[k]:
+            main_vals = main_params[k]
+            missing_in_app = sorted(main_vals - app_vals)
+            extra_in_app = sorted(app_vals - main_vals)
+            is_subset = not missing_in_app and bool(extra_in_app)
+            sev = "info" if is_subset else "warn"
+            msg = f"参数 `{k}` 在正文中为 {', '.join(sorted(main_vals))}，在附录中为 {', '.join(sorted(app_vals))}"
+            if is_subset:
+                msg += "（正文为附录子集，请确认是否为消融扩展或下标区分）"
+            param_warnings.append(msg)
+            structured_findings.append(
+                {
+                    "id": f"param:{k}",
+                    "category": "param_consistency",
+                    "severity": sev,
+                    "zone": "cross",
+                    "title": f"参数 `{k}` 正文与附录取值不完全重合",
+                    "detail": msg,
+                }
             )
 
-    unpolished_tables = 0
-    for tm in _TABLE_ENV_RE.finditer(app_tex):
+    flagged_tables: list[tuple[str, str]] = []
+    for tbl_idx, tm in enumerate(_TABLE_ENV_RE.finditer(app_tex), start=1):
         tbl = tm.group(1)
-        if "\\pm" not in tbl and "std" not in tbl.lower() and "±" not in tbl and "exploratory" not in tbl.lower():
-            unpolished_tables += 1
-    if unpolished_tables:
-        param_warnings.append(f"附录中有 {unpolished_tables} 个表格未见显著 ±/std 方差或 Exploratory 说明，易遭 AI 审稿质疑统计完备性。")
+        if not _APPENDIX_STAT_SIGNAL_RE.search(tbl):
+            lbl, disp = _describe_table_name(tbl, tbl_idx)
+            flagged_tables.append((lbl, disp))
+    if flagged_tables:
+        names_preview = "、".join(disp for _, disp in flagged_tables[:5])
+        summary_msg = f"附录中有 {len(flagged_tables)} 个表格（{names_preview}）未见显著 ±/std/CI/p 值或 Exploratory 说明。"
+        param_warnings.append(summary_msg)
+        for lbl, disp in flagged_tables:
+            structured_findings.append(
+                {
+                    "id": f"table:{lbl}",
+                    "category": "appendix_table_stats",
+                    "severity": "warn",
+                    "zone": "appendix",
+                    "title": f"{disp} 缺少统计变异性或说明标注",
+                    "detail": "检查该表是否需要补充 ±SD/CI/p 值，或属于固定计数/超参数/探索性表（若是可调用 resolve_insight_finding 标记误报）。",
+                }
+            )
+
+    for at in ai_tells:
+        structured_findings.append(
+            {
+                "id": f"ai_tell:{at['zone']}:{at['term']}",
+                "category": "ai_tell",
+                "severity": "info",
+                "zone": at["zone"],
+                "title": f"{at['zone']} 存在高频 AI 腔调或符号 `{at['term']}` (×{at['count']})",
+                "detail": f"散文部分检测到 {at['count']} 次 `{at['term']}`，请确认是否需要替换为更自然的学术表达。",
+            }
+        )
+
+    all_secs = (main_secs + app_secs)[:18]
+    max_words = max([s["words"] for s in all_secs] or [1])
+    max_hunks = max([s["hunks"] for s in all_secs] or [1])
+    for s in all_secs:
+        s["word_pct"] = round((s["words"] / max(1, max_words)) * 100)
+        s["heat_pct"] = round((s["hunks"] / max(1, max_hunks)) * 100) if s["hunks"] > 0 else 0
 
     main_todos = sum(1 for t in todo_items if _scope_for_todo(t) == "main")
     app_todos = sum(1 for t in todo_items if _scope_for_todo(t) == "appendix")
@@ -305,9 +494,12 @@ def _build_appendix_radar(
         "opening_pct": round((opening_words / total_words) * 100),
         "results_pct": round((results_words / total_words) * 100),
         "appendix_pct": round((app_words / total_words) * 100),
-        "sections": (main_secs + app_secs)[:18],
+        "max_words": max_words,
+        "max_hunks": max_hunks,
+        "sections": all_secs,
         "ai_tells": ai_tells,
         "param_warnings": param_warnings,
+        "structured_findings": structured_findings,
         "todo_scope": {"main": main_todos, "appendix": app_todos},
     }
 
@@ -420,6 +612,153 @@ def _build_claim_matrix(project_root: Path, manuscript_dir: Path, stripped_tex: 
     return rows
 
 
+def _clean_md_inline(text: str) -> str:
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", str(text or ""))
+    s = s.replace("**", "").replace("`", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _build_docs_board(project_root: Path) -> dict:
+    """Parse docs/claims_ledger.md and docs/todo.md into structured cards for the user Board tab."""
+    ledger_path = project_root / "docs" / "claims_ledger.md"
+    todo_path = project_root / "docs" / "todo.md"
+
+    ledger_sections: list[dict] = []
+    ledger_counts = {"total": 0, "A": 0, "B": 0, "C": 0, "已证": 0, "other": 0}
+    ledger_updated = ""
+    if ledger_path.is_file():
+        cur_sec: dict | None = None
+        table_mode = ""
+        lines = ledger_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for raw in lines:
+            s = raw.strip()
+            if not s or s == "---":
+                continue
+            if not ledger_updated and ("更新" in s or "updated" in s.lower()) and not s.startswith(("#", "|", ">")):
+                ledger_updated = _clean_md_inline(s)[:160]
+                continue
+            if s.startswith("#"):
+                heading = s.lstrip("#").strip()
+                if heading and not heading.startswith(("证据台账", "台账规则", "Claims Ledger")):
+                    cur_sec = {"title": heading, "items": [], "notes": []}
+                    ledger_sections.append(cur_sec)
+                    table_mode = ""
+                continue
+            if s.startswith("|") and s.endswith("|"):
+                cells = [c.strip() for c in s.strip("|").split("|")]
+                if len(cells) < 5 or all(all(ch in "-: " for ch in c) for c in cells):
+                    continue
+                first_clean = cells[0].strip("`* ").lower()
+                header_join = " ".join(c.strip("`* ").lower() for c in cells)
+                if first_clean in ("id", "claim id") or "结论" in header_join or "core claim" in header_join:
+                    table_mode = "zh5" if ("精确数字" in header_join or "强度" in header_join or len(cells) == 5) else "legacy6"
+                    continue
+                if cur_sec is None:
+                    cur_sec = {"title": "证据条目", "items": [], "notes": []}
+                    ledger_sections.append(cur_sec)
+                is_zh5 = (table_mode == "zh5") or (table_mode == "" and len(cells) == 5)
+                if is_zh5:
+                    cid = cells[0].strip("`* ")
+                    claim = _clean_md_inline(cells[1])
+                    metric = _clean_md_inline(cells[2])
+                    source = _clean_md_inline(cells[3])
+                    strength = cells[4].strip("`* ")
+                else:
+                    cid = cells[0].strip("`* ")
+                    claim = _clean_md_inline(cells[1])
+                    metric = _clean_md_inline(cells[3])
+                    source = _clean_md_inline(cells[2])
+                    strength = cells[4].strip("`* ")
+                if not cid:
+                    continue
+                cur_sec["items"].append(
+                    {
+                        "id": cid,
+                        "claim": claim,
+                        "metric": metric,
+                        "source": source,
+                        "strength": strength,
+                    }
+                )
+                ledger_counts["total"] += 1
+                st_norm = strength.strip()
+                if st_norm in ("A", "B", "C", "已证"):
+                    ledger_counts[st_norm] += 1
+                else:
+                    ledger_counts["other"] += 1
+            elif cur_sec is not None and s.startswith(("- ", "* ")):
+                cur_sec["notes"].append(_clean_md_inline(s[2:]))
+
+    todo_summary = ""
+    todo_completed: list[dict] = []
+    todo_active: list[dict] = []
+    todo_decisions: list[dict] = []
+    if todo_path.is_file():
+        zone = "active"
+        sub_prio = "P2"
+        last_item: dict | None = None
+        for raw in todo_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = raw.strip()
+            if not s or s == "---":
+                continue
+            if not todo_summary and ("更新" in s or "阶段" in s) and not s.startswith(("#", "-", ">")):
+                todo_summary = _clean_md_inline(s)[:180]
+                continue
+            if s.startswith("## "):
+                h = s[3:].strip()
+                if "已完成" in h or "封板" in h:
+                    zone = "completed"
+                elif "决策" in h or "待确认" in h:
+                    zone = "decisions"
+                else:
+                    zone = "active"
+                last_item = None
+                continue
+            if s.startswith("### "):
+                pm = re.search(r"\b(P[0-9]+)\b", s)
+                sub_prio = pm.group(1) if pm else "P2"
+                last_item = None
+                continue
+            m_chk = re.match(r"^-\s+\[([ xX])\]\s+(.+)$", raw.strip())
+            if m_chk:
+                checked = m_chk.group(1).lower() == "x"
+                title_clean = _clean_md_inline(m_chk.group(2))
+                pm = re.search(r"\b(P[0-9]+(?:\.[0-9]+)?)\b", title_clean)
+                prio = pm.group(1).split(".")[0] if pm else sub_prio
+                entry = {"priority": prio, "title": title_clean, "checked": checked, "details": []}
+                if zone == "decisions":
+                    todo_decisions.append(entry)
+                elif zone == "completed" or checked:
+                    todo_completed.append(entry)
+                else:
+                    todo_active.append(entry)
+                last_item = entry
+                continue
+            if raw.startswith(("  ", "\t")) and s.startswith(("- ", "* ")) and last_item is not None:
+                last_item["details"].append(_clean_md_inline(s[2:]))
+
+    return {
+        "ledger": {
+            "exists": ledger_path.is_file(),
+            "updated": ledger_updated,
+            "sections": [sec for sec in ledger_sections if sec["items"] or sec["notes"]],
+            "counts": ledger_counts,
+        },
+        "todo": {
+            "exists": todo_path.is_file(),
+            "summary": todo_summary,
+            "completed": todo_completed,
+            "active": todo_active,
+            "decisions": todo_decisions,
+            "counts": {
+                "completed": len(todo_completed),
+                "active": len(todo_active),
+                "decisions": len(todo_decisions),
+            },
+        },
+    }
+
+
 def analyze_paper_insights(
     ws: WorkspacePaths,
     manuscript_name: str,
@@ -519,8 +858,51 @@ def analyze_paper_insights(
     # 2. Anti-Appendix-Bias Radar
     appendix_radar = _build_appendix_radar(stripped_tex, diff_hunks, todo_items)
 
-    # 3. Claim-Evidence Traceability Matrix
+    # 3. Claim-Evidence Traceability Matrix (exposed to MCP/AI; hidden from user UI)
     claim_matrix = _build_claim_matrix(ws.project_root, manuscript_dir, stripped_tex)
+
+    # 3b. Two-Layer AI Audit queue with persistent dismissals (.rebuttal_insights_override.json)
+    overrides = load_insights_overrides(manuscript_dir)
+    dismissed_map = dict(overrides.get("dismissed") or {})
+    all_findings: list[dict] = list(appendix_radar.get("structured_findings") or [])
+    for crow in claim_matrix:
+        if crow.get("health") != "green":
+            all_findings.append(
+                {
+                    "id": f"claim:{crow['id']}",
+                    "category": "claim_alignment",
+                    "severity": "warn" if crow.get("health") == "red" else "info",
+                    "zone": "claims",
+                    "title": f"台账主张 `{crow['id']}` 状态为 {crow.get('health')}",
+                    "detail": (
+                        f"{crow.get('claim', '')[:80]} | ledger={crow.get('ledger_status')} | "
+                        f"in_manuscript={crow.get('in_manuscript')} | data_trace={crow.get('has_data_trace')}"
+                    ),
+                }
+            )
+
+    active_findings: list[dict] = []
+    dismissed_findings: list[dict] = []
+    for f in all_findings:
+        fid = f["id"]
+        if fid in dismissed_map:
+            meta = dismissed_map[fid] if isinstance(dismissed_map[fid], dict) else {}
+            dismissed_findings.append({**f, "dismiss_meta": meta})
+        else:
+            active_findings.append(f)
+
+    ai_audit = {
+        "active_findings": active_findings,
+        "dismissed_findings": dismissed_findings,
+        "counts": {
+            "active": len(active_findings),
+            "dismissed": len(dismissed_findings),
+            "total": len(all_findings),
+        },
+    }
+
+    # 3c. Structured User-Facing Ledger & TODO Board
+    docs_board = _build_docs_board(ws.project_root)
 
     # 4. Interactive Rebuttal Split-Lens
     hunk_map = {h["id"]: h for h in diff_hunks}
@@ -565,6 +947,8 @@ def analyze_paper_insights(
         "preflight": preflight,
         "appendix_radar": appendix_radar,
         "claim_matrix": claim_matrix,
+        "ai_audit": ai_audit,
+        "docs_board": docs_board,
         "rebuttal_lens": rebuttal_lens,
         "evolution": {
             "submissions": siblings,
