@@ -207,13 +207,13 @@ function sidecarApp() {
     _sse: null,
 
     showCompilerModal: false,
-    appVersion: "1.2.0",
+    appVersion: "1.2.1",
     autoCheckUpdate: true,
     showUpdateModal: false,
     updaterStatus: {
       state: "idle",
       has_update: false,
-      current_version: "1.2.0",
+      current_version: "1.2.1",
       latest_version: "",
       release_name: "",
       release_notes: "",
@@ -1305,7 +1305,7 @@ function sidecarApp() {
 
     async loadSettings() {
       const data = await apiJson("/api/settings");
-      this.appVersion = data.app_version || "1.2.0";
+      this.appVersion = data.app_version || "1.2.1";
       this.settings = data.compiler;
       this.isDesktopShell = Boolean(data.desktop_shell);
       this.closeAction = data.close_action || "ask";

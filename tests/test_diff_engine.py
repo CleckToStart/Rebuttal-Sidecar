@@ -352,3 +352,62 @@ def test_compile_clears_stale_log_tail_and_persists_engine(tmp_path: Path, monke
     finally:
         app.stop()
 
+
+def test_sanitize_latexdiff_unwraps_cmidrule_and_multicolumn() -> None:
+    from diff_engine import _sanitize_latexdiff_output
+
+    broken = (
+        "\\DIFdelbeginFL \\DIFdelFL{Method}\\DIFdelendFL & "
+        "\\DIFdelbeginFL \\DIFdelFL{Single R1 }\\DIFdelendFL \\DIFaddbeginFL \\multicolumn{3}{c}{\\DIFaddFL{Confirmation ($n=133$)}} \\DIFaddendFL \\\\\n"
+        "\\cmidrule\\DIFaddFL{(lr)}{\\DIFaddFL{2-4}}\\cmidrule\\DIFaddFL{(lr)}{\\DIFaddFL{5-7}}\n"
+    )
+    fixed = _sanitize_latexdiff_output(broken)
+    assert "& \\multicolumn{3}{c}{" in fixed
+    assert "\\cmidrule(lr){2-4}\\cmidrule(lr){5-7}" in fixed
+
+
+def test_compile_manuscript_diff_retries_with_safe_tables_on_table_error(tmp_path: Path, monkeypatch) -> None:
+    from diff_engine import CompileError, run_compile_job
+    from scanner import WorkspacePaths, scan_workspace
+
+    repo = tmp_path / "repo"
+    ms_dir = repo / "docs" / "manuscripts" / "m1"
+    arch_dir = repo / "docs" / "manuscripts" / "_archive" / "v1"
+    ms_dir.mkdir(parents=True)
+    arch_dir.mkdir(parents=True)
+    tex_src = "\\documentclass{article}\n\\begin{document}\nHello world.\n\\end{document}\n"
+    (ms_dir / "main.tex").write_text(tex_src, encoding="utf-8")
+    (arch_dir / "main.tex").write_text(tex_src, encoding="utf-8")
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    safe_calls: list[bool] = []
+
+    def fake_gen_diff(flat_old: Path, flat_new: Path, diff_tex: Path, _settings: dict, safe_tables: bool = False) -> None:
+        safe_calls.append(bool(safe_tables))
+        diff_tex.write_text("% safe=" + str(safe_tables), encoding="utf-8")
+
+    def fake_compile(tex_file: Path, engine: str, _settings: dict | None = None) -> Path:
+        if tex_file.name == "diff.tex" and "% safe=False" in tex_file.read_text(encoding="utf-8"):
+            raise CompileError("Simulated table \\omit error", errors=[{"file": "diff.tex", "line": 10, "message": "Misplaced \\omit."}], engine=engine)
+        out = tex_file.with_suffix(".pdf")
+        out.write_bytes(b"%PDF-1.4\n")
+        return out
+
+    monkeypatch.setattr("diff_engine.generate_latexdiff", fake_gen_diff)
+    monkeypatch.setattr("diff_engine.compile_tex_file", fake_compile)
+
+    ws_dict = scan_workspace(str(repo))
+    ws = WorkspacePaths(
+        project_root=Path(ws_dict["project_root"]),
+        manuscripts_dir=Path(ws_dict["manuscripts_dir"]),
+        git_root=None,
+    )
+    res = run_compile_job(
+        ws=ws,
+        manuscript_name="m1",
+        baseline={"type": "archive", "ref": "v1"},
+        compiler_settings={},
+    )
+    assert safe_calls == [False, True]
+    assert Path(res["diff_pdf"]).is_file()
+

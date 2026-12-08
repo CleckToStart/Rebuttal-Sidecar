@@ -6,7 +6,7 @@
 
 **A Lightweight Local AI-Collaborative Desktop Workbench for the Full Lifecycle of Academic Paper Revisions and Patent Disclosures**
 
-[![Release](https://img.shields.io/badge/release-v1.2.0-4f46e5?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
+[![Release](https://img.shields.io/badge/release-v1.2.1-4f46e5?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0ea5e9?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-10b981?style=flat-square)](#-mcp--ai-agent-collaboration)
@@ -140,7 +140,7 @@ Or copy subdirectories under `skills/` into `.claude/skills/`, `.agents/skills/`
 
 ### Option A: Windows Installer (Recommended)
 
-Download `RebuttalSidecar-Setup-1.2.0.exe` from [GitHub Releases](https://github.com/CleckToStart/Rebuttal-Sidecar/releases):
+Download `RebuttalSidecar-Setup-1.2.1.exe` from [GitHub Releases](https://github.com/CleckToStart/Rebuttal-Sidecar/releases):
 
 - Built with Nuitka `--standalone` + Simplified Chinese Inno Setup 6 wizard; supports per-user installation without admin privileges, modular component selection (**Full / Paper Only / Patent Only**), version-aware upgrade detection, optional auto-start on boot (off by default via pure `winreg`), and zero-config demo workspaces.
 

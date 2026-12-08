@@ -9,7 +9,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "CleckToStart/Rebuttal-Sidecar"
 
 VALID_ENGINES = ("auto", "xelatex", "pdflatex", "lualatex")

@@ -640,11 +640,51 @@ def builtin_tex_diff(old_tex: str, new_tex: str) -> str:
     return "".join(parts)
 
 
+_CMIDRULE_LINE_RE = re.compile(r"(\\(?:cmidrule|cline)[^\r\n]*)")
+_CELL_PREFIX_BEFORE_MC_RE = re.compile(
+    r"(^|&|\\\\|\\toprule|\\midrule|\\bottomrule)(\s*)(?:\\DIFdelbegin(?:FL)?(?:(?!&|\\\\)[\s\S])*?\\DIFdelend(?:FL)?\s*)?(?:\\DIFaddbegin(?:FL)?\s*)*(?=\\multicolumn\b)",
+    re.MULTILINE,
+)
+
+
+def _sanitize_latexdiff_output(output: str) -> str:
+    """Repair common latexdiff LaTeX macro breakages (ulem clashes, cmidrule args, multicolumn \\omit)."""
+    for needle in ("\\RequirePackage[normalem]{ulem}", "\\usepackage[normalem]{ulem}"):
+        output = output.replace(needle, _ULEM_SAFE_PREAMBLE.rstrip("\n"))
+
+    def _fix_rule_line(match: re.Match[str]) -> str:
+        seg = match.group(1)
+        seg = re.sub(r"\\DIFdel(?:FL)?\{[^{}]*\}", "", seg)
+        seg = re.sub(r"\\DIFadd(?:FL)?\{(\([^)]*\))\}", r"\1", seg)
+        seg = re.sub(r"\{\\DIFadd(?:FL)?\{([0-9]+(?:\s*-\s*[0-9]+)?)\}\}", r"{\1}", seg)
+        seg = re.sub(r"\\DIFadd(?:FL)?\{([0-9]+(?:\s*-\s*[0-9]+)?)\}", r"{\1}", seg)
+        seg = re.sub(r"\\DIF(?:add|del)(?:begin|end)(?:FL)?", "", seg)
+        return seg
+
+    output = _CMIDRULE_LINE_RE.sub(_fix_rule_line, output)
+    output = _CELL_PREFIX_BEFORE_MC_RE.sub(lambda m: f"{m.group(1)}{' ' if m.group(1) in ('&', '\\\\') else ''}", output)
+    return output
+
+
+def _clean_diff_build_aux(build_dir: Path, stem: str = "diff") -> None:
+    """Remove stale diff build intermediates before retrying diff compilation."""
+    if not build_dir.is_dir():
+        return
+    for ext in (*BUILD_ARTIFACT_SUFFIXES, ".pdf"):
+        candidate = build_dir / f"{stem}{ext}"
+        if candidate.is_file():
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+
+
 def generate_latexdiff(
     flat_old: Path,
     flat_new: Path,
     diff_tex: Path,
     compiler_settings: dict,
+    safe_tables: bool = False,
 ) -> None:
     """Generate diff_tex via latexdiff-so/latexdiff, falling back to builtin_tex_diff."""
     latexdiff_exe = resolve_latexdiff(compiler_settings)
@@ -652,6 +692,9 @@ def generate_latexdiff(
         env = build_tex_env(compiler_settings)
         timeout = int(compiler_settings.get("compile_timeout", 180))
         flags = miktex_installer_flags(latexdiff_exe, compiler_settings)
+        extra_cfg: list[str] = []
+        if safe_tables:
+            extra_cfg.append("--config=PICTUREENV=(?:picture|DIFnomarkup|tabular|tabular\\*|tabularx|longtable)[\\w\\d*@]*")
         res = run_cmd(
             [
                 latexdiff_exe,
@@ -659,6 +702,7 @@ def generate_latexdiff(
                 "--encoding=utf8",
                 "--math-markup=coarse",
                 "--graphics-markup=none",
+                *extra_cfg,
                 str(flat_old),
                 str(flat_new),
             ],
@@ -667,9 +711,7 @@ def generate_latexdiff(
             env=env,
         )
         if res.returncode == 0 and res.stdout.strip():
-            output = res.stdout
-            for needle in ("\\RequirePackage[normalem]{ulem}", "\\usepackage[normalem]{ulem}"):
-                output = output.replace(needle, _ULEM_SAFE_PREAMBLE.rstrip("\n"))
+            output = _sanitize_latexdiff_output(res.stdout)
             diff_tex.write_text(output, encoding="utf-8")
             return
 
@@ -949,8 +991,20 @@ def run_compile_job(
             flat_old = extract_baseline(ws, manuscript_name, baseline, sandbox.old_dir)
             _backfill_missing_assets(sandbox.old_dir, sandbox.build_diff)
             diff_tex = sandbox.build_diff / "diff.tex"
-            generate_latexdiff(flat_old, flat_new, diff_tex, settings)
-            diff_pdf = compile_tex_file(diff_tex, engine, settings)
+            generate_latexdiff(flat_old, flat_new, diff_tex, settings, safe_tables=False)
+            try:
+                diff_pdf = compile_tex_file(diff_tex, engine, settings)
+            except CompileError:
+                _clean_diff_build_aux(sandbox.build_diff, "diff")
+                generate_latexdiff(flat_old, flat_new, diff_tex, settings, safe_tables=True)
+                try:
+                    diff_pdf = compile_tex_file(diff_tex, engine, settings)
+                except CompileError:
+                    _clean_diff_build_aux(sandbox.build_diff, "diff")
+                    old_txt = flat_old.read_text(encoding="utf-8", errors="replace")
+                    new_txt = flat_new.read_text(encoding="utf-8", errors="replace")
+                    diff_tex.write_text(builtin_tex_diff(old_txt, new_txt), encoding="utf-8")
+                    diff_pdf = compile_tex_file(diff_tex, engine, settings)
         except CompileError as exc:
             exc.clean_pdf = str(clean_pdf)
             exc.engine = exc.engine or engine

@@ -6,7 +6,7 @@
 
 **面向学术论文返修与专利交底全生命周期的本地轻量级 AI 协同桌面工作台**
 
-[![Release](https://img.shields.io/badge/release-v1.2.0-4f46e5?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
+[![Release](https://img.shields.io/badge/release-v1.2.1-4f46e5?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0ea5e9?style=flat-square)](https://github.com/CleckToStart/Rebuttal-Sidecar/releases)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-10b981?style=flat-square)](#-mcp-%E4%B8%8E-ai-agent-%E5%8D%8F%E5%90%8C)
@@ -84,7 +84,7 @@ Rebuttal Sidecar 实现并暴露了 **Agent-Agnostic（不绑定特定 CLI 客�
 
 前往 [GitHub Releases](https://github.com/CleckToStart/Rebuttal-Sidecar/releases) 下载最新安装包：
 
-- `RebuttalSidecar-Setup-1.2.0.exe`（基于 Nuitka `--standalone` + Inno Setup 打包，支持单安装包按需勾选 **完整版 / 仅论文返修 / 仅专利管理**；日后可随时重跑安装包无损增删模块，多模块下也可在应用设置中随时开关，内置右键菜单「用 Rebuttal Sidecar 打开」与桌面图标选项）。
+- `RebuttalSidecar-Setup-1.2.1.exe`（基于 Nuitka `--standalone` + Inno Setup 打包，支持单安装包按需勾选 **完整版 / 仅论文返修 / 仅专利管理**；日后可随时重跑安装包无损增删模块，多模块下也可在应用设置中随时开关，内置右键菜单「用 Rebuttal Sidecar 打开」与桌面图标选项）。
 
 安装后可直接点击侧边栏底部的 **「加载示例返修工程」** 或 **「加载示例专利工程」**，零配置体验全套功能。
 
@@ -287,7 +287,7 @@ Rebuttal Sidecar/
 # 编译快速启动版（--standalone DLL 目录模式，输出至 dist\RebuttalSidecar\）
 powershell -ExecutionPolicy Bypass -File .\build_nuitka.ps1
 
-# 编译并生成 Windows 安装包（需安装 Inno Setup 6，输出 dist\RebuttalSidecar-Setup-1.2.0.exe）
+# 编译并生成 Windows 安装包（需安装 Inno Setup 6，输出 dist\RebuttalSidecar-Setup-1.2.1.exe）
 powershell -ExecutionPolicy Bypass -File .\build_nuitka.ps1 -Installer
 ```
 

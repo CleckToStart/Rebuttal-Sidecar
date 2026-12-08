@@ -43,7 +43,7 @@ function Get-ProjectVersion {
             return $match.Matches[0].Groups[1].Value
         }
     }
-    return "1.2.0"
+    return "1.2.1"
 }
 
 function Find-IsccExe {
